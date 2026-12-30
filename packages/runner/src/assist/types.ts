@@ -309,6 +309,8 @@ export type JudgeDossier = {
   recentActions: JudgeRecentAction[];
   currentSnapshot: string;
   snapshotDiff: string;
+  /** La misma pantalla antes de las acciones del run. Ausente si no hay con qué comparar. */
+  initialSnapshot?: string;
   pageErrors: PageError[];
   deterministicChecks: JudgeDeterministicCheck[];
   /** Opcional/omitido en el runner (spec §4.3) — el provider-gating de imágenes es GHOST-30. */

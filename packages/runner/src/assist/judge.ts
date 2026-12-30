@@ -16,7 +16,8 @@
  */
 import { z } from "zod";
 import type { Step } from "../schema.js";
-import { redactOrTruncateList, redactOrTruncateText, SENSITIVE_TEXT_WORDS } from "./redaction.js";
+import { AiProviderError } from "./ai-provider-error.js";
+import { describeTypedValue, redactOrTruncateList, redactOrTruncateText, SENSITIVE_TEXT_WORDS } from "./redaction.js";
 import type {
   JudgeDeterministicCheck,
   JudgeDossier,
@@ -79,6 +80,8 @@ function judgeFailureFallback(): JudgeVerdict {
  * p. ej. timeout del LLM). Si el segundo intento también falla, degrada a
  * `judgeFailureFallback()`. Idéntico patrón al sanitizador del healer: nunca
  * deja pasar un veredicto no validado al pipeline.
+ * Una `AiProviderError` se propaga: no es una respuesta mala del juez, es que
+ * la IA no respondió, y quien la lanza ya hizo su reintento.
  */
 export async function validateJudgeVerdict(
   judgeCall: () => Promise<unknown>,
@@ -88,7 +91,8 @@ export async function validateJudgeVerdict(
       const raw = await judgeCall();
       const parsed = judgeVerdictSchema.safeParse(raw);
       if (parsed.success) return parsed.data;
-    } catch {
+    } catch (error) {
+      if (error instanceof AiProviderError) throw error;
       // Reintenta como si hubiera sido malformado — el segundo intento decide.
     }
   }
@@ -129,7 +133,7 @@ function describeStep(step: Step): string {
     case "click":
       return `click ${step.selector}`;
     case "fill":
-      return `fill ${step.selector}`;
+      return `fill ${step.selector} = "${describeTypedValue(step.selector, step.value)}"`;
     case "press":
       return `press ${step.key}`;
     case "waitForSelector":
@@ -169,6 +173,16 @@ function summarizeSnapshot(snapshot: ObserverSnapshot): string {
   return `${snapshot.url} | ${snapshot.title} | nodes=${snapshot.nodeCount}\n${snapshot.treeMarkdown}`;
 }
 
+/** Los `[ref=…]` cambian en cada captura: dejarlos en el estado inicial haría ver diferencias que no existen. */
+function summarizeInitialSnapshot(initial: ObserverSnapshot, current: ObserverSnapshot): string {
+  const tree = initial.treeMarkdown.replace(/\s*\[ref=\w+\]/g, "");
+  if (initial.url === current.url) return tree;
+  return `(misma dirección con otros parámetros, ${initial.url}: si cambió la sección, la búsqueda, el orden o la página, ver otras filas no es un cambio en los datos)\n${tree}`;
+}
+
+const NO_INITIAL_SNAPSHOT_PLACEHOLDER =
+  "  (el run recién llegó a esta pantalla: no hay un estado inicial para comparar)";
+
 /**
  * Diff textual simple entre dos snapshots — clave para que el juez detecte
  * "no pasó nada" en el trigger `stalled` (spec §4.3). No pretende ser un diff
@@ -198,6 +212,8 @@ export type BuildJudgeDossierInput = {
   history: Array<{ step: Step; ok: boolean; error?: string; healed?: boolean }>;
   currentSnapshot: ObserverSnapshot;
   previousSnapshot?: ObserverSnapshot;
+  /** La pantalla actual como estaba antes de las acciones del run (`createFirstViewTracker`). */
+  initialSnapshot?: ObserverSnapshot;
   pageErrors: PageError[];
   deterministicChecks: JudgeDeterministicCheck[];
   /**
@@ -226,6 +242,7 @@ export function buildJudgeDossier(input: BuildJudgeDossierInput): JudgeDossier {
     recentActions,
     currentSnapshot: summarizeSnapshot(input.currentSnapshot),
     snapshotDiff: diffSnapshots(input.previousSnapshot, input.currentSnapshot),
+    ...(input.initialSnapshot ? { initialSnapshot: summarizeInitialSnapshot(input.initialSnapshot, input.currentSnapshot) } : {}),
     pageErrors: input.pageErrors,
     deterministicChecks: input.deterministicChecks,
     ...(input.screenshot ? { screenshot: input.screenshot } : {}),
@@ -234,7 +251,7 @@ export function buildJudgeDossier(input: BuildJudgeDossierInput): JudgeDossier {
 
 /**
  * Prompt de sistema del juez (spec §4.3 — "Reglas de comportamiento del
- * juez", las 5 reglas van textualmente al prompt de sistema). Vive en el
+ * juez", las reglas van textualmente al prompt de sistema). Vive en el
  * runner (no en apps/api) porque es un artefacto PURO — texto estático, sin
  * LLM, sin I/O — y así queda cubierto por el mismo test runner (vitest) que
  * el resto del contrato del juez. `createJudge` (apps/api, GHOST-30) solo lo
@@ -263,6 +280,15 @@ export const JUDGE_SYSTEM_PROMPT = [
   "  - 'inconclusive': la evidencia disponible no alcanza para afirmar ningún otro veredicto con confianza. Preferible a mentir.",
   "",
   "REGLA 5 — 'continue' es legítimo solo ante un obstáculo RECUPERABLE con una `hint` concreta y accionable para el strategist (ej. 'hay un modal de confirmación tapando el botón; cerralo primero'). Límite estricto: máximo 2 intervenciones 'continue' del motor por el MISMO motivo dentro de un run — a la 3ra invocación por el mismo motivo, el motor fuerza un veredicto terminal sin importar tu respuesta. No insistas con 'continue' si ya diste una hint similar antes sin resultado.",
+  "",
+  "REGLA 6 — Compará el estado final con el objetivo, dato por dato, antes de decidir:",
+  "  - Un mensaje de éxito de la app NO prueba nada por sí solo: la prueba son los datos que quedaron en pantalla.",
+  "  - 'success' exige que el resultado sea exactamente el pedido: ni más, ni menos, ni distinto. Un registro que falta, sobra, está repetido, tiene un dato distinto, o un cambio sobre un elemento que no se pidió tocar, impide 'success'.",
+  "  - El formato de un valor puede cambiar (símbolo de moneda, separador de miles); el valor no. Si en pantalla faltan dígitos o decimales, no es el dato pedido: no lo justifiques por el formato.",
+  "  - Si la app confirmó la operación y los datos en pantalla la contradicen, es 'fail-app-bug', salvo que las acciones muestren que se cargó un dato equivocado o se actuó sobre otro elemento: eso es 'fail-agent-lost'.",
+  "  - Compará también con cómo estaba la pantalla al principio del run. Una diferencia en un dato que el objetivo no pidió cambiar impide 'success' aunque ninguna acción la explique: la app tocó algo que no debía, y es 'fail-app-bug'. No la des por preexistente si el estado inicial muestra otra cosa. Que una búsqueda oculte filas no es un cambio en los datos.",
+  "  - Antes de responder 'continue', nombrá qué paso pedido por el objetivo todavía no se hizo. Si las acciones ya hicieron todo lo pedido y el resultado sigue mal, no falta ningún paso: es un fallo. Repetir una acción que ya se hizo no es un paso pendiente.",
+  "  - No uses 'inconclusive' ni 'continue' cuando la pantalla ya muestra que el resultado contradice el objetivo. Reservá 'inconclusive' para cuando falta ver el dato.",
   "",
   "FORMATO DE RESPUESTA — SOLO un objeto JSON, sin markdown ni texto extra, con forma EXACTA:",
   '{ "verdict": string, "confidence": "high" | "medium" | "low", "summary": string, "reasoning": string, "evidence": string[], "hint"?: string }',
@@ -378,6 +404,9 @@ export function buildJudgeUserPrompt(dossier: JudgeDossier): string {
     "",
     "Diff contra el snapshot anterior (clave para detectar 'no pasó nada'):",
     dossier.snapshotDiff,
+    "",
+    "Estado inicial de esta pantalla (la primera vez que el run la vio, ANTES de las acciones sobre ella):",
+    dossier.initialSnapshot ?? NO_INITIAL_SNAPSHOT_PLACEHOLDER,
     "",
     "Snapshot actual (mapa semántico completo):",
     dossier.currentSnapshot,

@@ -180,12 +180,13 @@ type JudgeDossier = {
   victoryCondition?: VictoryConfig;   // qué se esperaba verificar
   reason: JudgeTrigger;               // por qué se lo invoca
   recentActions: Array<{              // últimas N acciones (default 8)
-    step: string;                     // acción + selector
+    step: string;                     // acción + selector + valor escrito (los campos secretos van como [oculto])
     outcome: "ok" | "failed" | "healed";
     error?: string;
   }>;
   currentSnapshot: string;            // snapshot sanitizado actual
   snapshotDiff: string;               // diff con el snapshot anterior (clave para "no pasó nada")
+  initialSnapshot?: string;           // la misma pantalla antes de las acciones del run
   pageErrors: PageError[];            // errores capturados por Capa 1
   deterministicChecks: Array<{        // resultado de los checks de Capa 2
     check: string;                    // p.ej. "victory.textIncludes('guardado')"
@@ -217,6 +218,8 @@ type JudgeVerdict = {
 
 Validación con Zod + reintento único ante output malformado (mismo patrón que el healer). Output malformado dos veces → `inconclusive` con nota de fallo del juez.
 
+Si la IA no responde (sin conexión, sin saldo, tiempo agotado), la API reintenta una vez y lanza `AiProviderError`. El run corta con `inconclusive-environment` y `stopReason: "ai-provider-failed"`, tanto si falló el juez como el strategist o el healer. No se confunde con una respuesta vacía o malformada.
+
 #### Reglas de comportamiento del juez (van al prompt del sistema)
 
 1. **El juez clasifica, no actúa.** Jamás propone pasos ejecutables; a lo sumo una `hint` textual que el strategist recibirá como contexto.
@@ -224,6 +227,7 @@ Validación con Zod + reintento único ante output malformado (mismo patrón que
 3. **No contradice la evidencia dura:** si un check determinista de victoria falló, `success` está prohibido; puede a lo sumo explicar el fallo.
 4. **Distingue responsables** usando la taxonomía §5: ¿la app falló, el test está mal armado, el entorno se cayó, o Ghostly se perdió? Ese es su trabajo central.
 5. **`continue` es legítimo** cuando el obstáculo es recuperable (modal, cookie banner, paso intermedio faltante) — con la `hint` correspondiente. Límite: máximo 2 intervenciones `continue` del juez por run; a la tercera invocación por el mismo motivo debe emitir veredicto terminal.
+6. **Compara dato por dato:** `success` exige que el resultado sea exactamente el pedido. Un mensaje de éxito no alcanza, y un cambio que nadie pidió respecto de `initialSnapshot` impide `success`.
 
 #### Observabilidad
 

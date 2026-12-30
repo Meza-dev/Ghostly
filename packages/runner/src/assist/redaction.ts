@@ -109,3 +109,16 @@ export function redactSecretValues(value: string): string {
 export function redactGoalText(value: string): string {
   return truncateText(redactSecretValues(value));
 }
+
+/** Campos cuyo valor nunca se le muestra al juez. Incluye los nombres en español. */
+const SECRET_FIELD_PATTERN =
+  /pass(?!enger)|pwd|contrase|(?<!palabra[ _-]?)clave|secret|token|credential|api[_-]?key|(?<![a-z])(?:pin|otp|cvv|cvc)(?![a-z])|card[_-]?number|tarjeta/i;
+
+const MAX_TYPED_VALUE_LENGTH = 500;
+
+/** El valor escrito en un campo, tal como lo ve el juez: secretos ocultos y textos largos recortados con aviso. */
+export function describeTypedValue(selector: string, value: string): string {
+  if (SECRET_FIELD_PATTERN.test(selector)) return "[oculto]";
+  if (value.length <= MAX_TYPED_VALUE_LENGTH) return value;
+  return `${value.slice(0, MAX_TYPED_VALUE_LENGTH)}… (recortado: ${value.length} caracteres)`;
+}

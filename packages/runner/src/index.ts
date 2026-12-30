@@ -19,6 +19,7 @@ export {
   type PageErrorTracker,
   type PageErrorTrackerOptions,
 } from "./assist/observer.js";
+export { AiProviderError } from "./assist/ai-provider-error.js";
 export { sanitizeHealerSteps } from "./assist/healer.js";
 export { captureRecon, type ReconOptions } from "./assist/recon.js";
 export {

@@ -1,4 +1,5 @@
 import { resolveLlmConfig } from "./config.js";
+import { LlmError } from "./errors.js";
 import { extractJsonBlock } from "./extract-json.js";
 import { createLlmProvider } from "./factory.js";
 import type { LlmImageAttachment, LlmMessage } from "./types.js";
@@ -63,7 +64,7 @@ export function getLlmProviderId(): string {
   return resolveLlmConfig().providerId;
 }
 
-/** @returns objeto vacío si no hay proveedor o no está disponible */
+/** @returns objeto vacío si no hay proveedor configurado. Lanza `LlmError` si lo hay pero no responde. */
 export async function completeJson(
   messages: LlmMessage[],
   opts: CompleteJsonOptions,
@@ -83,7 +84,7 @@ export async function completeJson(
       reason: "unavailable",
       providerId: provider.providerId,
     });
-    return {};
+    throw new LlmError("LLM no disponible", 503, provider.providerId);
   }
 
   const startedAt = Date.now();

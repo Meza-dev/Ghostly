@@ -614,12 +614,13 @@ runRouter.post("/run", async (c) => {
               goal: assistV2.goal,
               steps: memoryCandidateSteps,
             }).catch(() => undefined);
-          } else if (replayedFromMemory) {
+          } else if (replayedFromMemory && assistedResultForMemoryGuard?.stopReason !== "ai-provider-failed") {
             // Replay de una memoria existente que NO volvió a pasar la
             // doble confirmación (p. ej. el dato ya no persiste, o el run
             // solo llegó a "success" vía el juez, no determinísticamente):
             // invalidarla en vez de reportar éxito silencioso sobre una
-            // memoria envenenada (spec §6).
+            // memoria envenenada (spec §6). Que la IA no responda no dice nada
+            // de la memoria: en ese caso se conserva.
             await invalidateAssistMemory({
               userId: user.id,
               project,

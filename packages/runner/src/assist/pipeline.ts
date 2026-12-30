@@ -5,6 +5,8 @@ import { chromium, type BrowserContext, type Page, type Video } from "playwright
 import type { Locator } from "playwright";
 import type { StepOutcome, RunResult } from "../run.js";
 import type { Step } from "../schema.js";
+import { AiProviderError } from "./ai-provider-error.js";
+import { createFirstViewTracker } from "./first-view.js";
 import { captureObserverSnapshot, createPageErrorTracker, isKnownDevNoiseError } from "./observer.js";
 import { sanitizeHealerSteps } from "./healer.js";
 import {
@@ -1695,6 +1697,12 @@ export async function runAssistedFlow(
   let verdictEvidence: PageError[] | undefined;
   const judgeEvents: JudgeEvent[] = [];
   const judgeContinueCap = createJudgeContinueCapTracker();
+  const firstViews = createFirstViewTracker();
+  const observe: typeof captureObserverSnapshot = async (...args) => {
+    const snapshot = await captureObserverSnapshot(...args);
+    firstViews.observe(snapshot);
+    return snapshot;
+  };
   let previousJudgeSnapshot: ObserverSnapshot | undefined;
   /** Pista del último veredicto `continue` del juez — consumida por el próximo pedido al strategist, luego limpiada. */
   let judgeHint: string | undefined;
@@ -1741,7 +1749,7 @@ export async function runAssistedFlow(
     });
 
     // Recon inicial
-    lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, { pageErrorTracker, stepIndex: -1 });
+    lastSnapshot = await observe(page, observerMaxNodes, { pageErrorTracker, stepIndex: -1 });
     emit("recon", {
       url: lastSnapshot.url,
       title: lastSnapshot.title,
@@ -1854,7 +1862,7 @@ export async function runAssistedFlow(
       emit("loop_state", { state: "revalidating_persistence", stepIndex }, stepIndex);
       const reloadAndCheck = async (target: string): Promise<boolean> => {
         await page!.goto(target, { waitUntil: "domcontentloaded", timeout: input.defaultTimeoutMs });
-        const reloadedSnapshot = await captureObserverSnapshot(page!, observerMaxNodes, {
+        const reloadedSnapshot = await observe(page!, observerMaxNodes, {
           pageErrorTracker,
           stepIndex,
         });
@@ -1881,7 +1889,7 @@ export async function runAssistedFlow(
         lastSnapshot = snapshotOverride;
       } else {
         await waitForKnownModalLoadersToFinish(page!, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-        lastSnapshot = await captureObserverSnapshot(page!, observerMaxNodes, {
+        lastSnapshot = await observe(page!, observerMaxNodes, {
           pageErrorTracker,
           stepIndex,
         });
@@ -1974,6 +1982,7 @@ export async function runAssistedFlow(
         history,
         currentSnapshot: lastSnapshot!,
         previousSnapshot: previousJudgeSnapshot,
+        initialSnapshot: firstViews.get(lastSnapshot!.url),
         pageErrors: judgePageErrors,
         deterministicChecks,
         ...(screenshot ? { screenshot } : {}),
@@ -2097,7 +2106,7 @@ export async function runAssistedFlow(
         }
         emit("loop_state", { state: "planning", horizon });
         await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-        lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+        lastSnapshot = await observe(page, observerMaxNodes, {
           pageErrorTracker,
           stepIndex: nextStepIndex,
         });
@@ -2257,6 +2266,7 @@ export async function runAssistedFlow(
                 "no se reintenta hasta que el planner proponga otro selector.",
             );
           }
+          firstViews.beforeStep(step);
           await applyStep(page, input.baseUrl, step, input.defaultTimeoutMs);
           let screenshotPath: string | undefined;
           if (shouldCaptureScreenshots && artifactsDir) {
@@ -2296,7 +2306,7 @@ export async function runAssistedFlow(
             index,
           );
           await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-          lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+          lastSnapshot = await observe(page, observerMaxNodes, {
             pageErrorTracker,
             stepIndex: index,
           });
@@ -2383,6 +2393,7 @@ export async function runAssistedFlow(
             }
           }
         } catch (error) {
+          if (error instanceof AiProviderError) throw error;
           if (aborted || isAbortLikeError(error)) {
             outcomes.push({
               index,
@@ -2415,7 +2426,7 @@ export async function runAssistedFlow(
           // de la app. Si la hay, curar es inútil: cede determinísticamente al
           // juez (`healing-exhausted`) sin gastar intentos de heal ni replan.
           await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-          lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+          lastSnapshot = await observe(page, observerMaxNodes, {
             pageErrorTracker,
             stepIndex: index,
           });
@@ -2445,7 +2456,7 @@ export async function runAssistedFlow(
               // reintentos posteriores sí capturan uno nuevo, como antes.
               if (attempt > 1) {
                 await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-                lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+                lastSnapshot = await observe(page, observerMaxNodes, {
                   pageErrorTracker,
                   stepIndex: index,
                 });
@@ -2508,6 +2519,7 @@ export async function runAssistedFlow(
                   continue;
                 }
                 planProgress.push({ step: healStep, status: "pending", source: "healer", horizon });
+                firstViews.beforeStep(healStep);
                 await applyStep(page, input.baseUrl, healStep, input.defaultTimeoutMs);
                 // W10: paso propuesto por el healer, ejecutado directamente como
                 // parte de la recuperación — igual de "healed" que el reintento
@@ -2532,7 +2544,7 @@ export async function runAssistedFlow(
                 }
               }
               await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-              const postHealSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+              const postHealSnapshot = await observe(page, observerMaxNodes, {
                 pageErrorTracker,
                 stepIndex: index,
               });
@@ -2551,6 +2563,7 @@ export async function runAssistedFlow(
                 shouldDropStepInCurrentContext(step, postHealSnapshot, history) ||
                 shouldDropRedundantModalOpenClick(step, postHealSnapshot);
               if (!skipOriginalStep) {
+                firstViews.beforeStep(step);
                 await applyStep(page, input.baseUrl, step, input.defaultTimeoutMs);
                 // W10: el paso original se reintenta y tiene éxito TRAS un heal —
                 // marcarlo `healed: true` para que el dossier del juez (spec §4.3,
@@ -2697,6 +2710,11 @@ export async function runAssistedFlow(
               }
               if (victoryMet || !runOk) break;
             } catch (healErr) {
+              if (healErr instanceof AiProviderError) {
+                // Si ya se había recuperado, falló el juez y el paso ya figura como ok.
+                if (!recovered) outcomes.push({ index, action: step.action, ok: false, error: message });
+                throw healErr;
+              }
               // Redacción en la fuente, mismo criterio que `message` arriba (GHOST-35).
               const healMessage = redactOrTruncateText(
                 stripAnsi(healErr instanceof Error ? healErr.message : String(healErr)),
@@ -2735,7 +2753,7 @@ export async function runAssistedFlow(
             try {
               if (!healerAbstainedOnBlocking && !replanAlreadySpentForStep) {
                 await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-                lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+                lastSnapshot = await observe(page, observerMaxNodes, {
                   pageErrorTracker,
                   stepIndex: index,
                 });
@@ -2819,6 +2837,10 @@ export async function runAssistedFlow(
                 }
               }
             } catch (replanErr) {
+              if (replanErr instanceof AiProviderError) {
+                outcomes.push({ index, action: step.action, ok: false, error: message });
+                throw replanErr;
+              }
               // Redacción en la fuente, mismo criterio que `message` arriba (GHOST-35).
               const replanMessage = redactOrTruncateText(
                 stripAnsi(replanErr instanceof Error ? replanErr.message : String(replanErr)),
@@ -2878,7 +2900,7 @@ export async function runAssistedFlow(
 
       if (!runOk || victoryMet) break;
       await waitForKnownModalLoadersToFinish(page, modalLoaderBudgetMs(assist, started, maxLoopMs), log);
-      lastSnapshot = await captureObserverSnapshot(page, observerMaxNodes, {
+      lastSnapshot = await observe(page, observerMaxNodes, {
         pageErrorTracker,
         stepIndex: nextStepIndex,
       });
@@ -2986,6 +3008,15 @@ export async function runAssistedFlow(
       }
     }
     emit("loop_state", { state: "stopped", reason: stopReason, horizons: horizon });
+  } catch (error) {
+    if (!(error instanceof AiProviderError)) throw error;
+    throwIfAborted(opts.signal);
+    // Sin IA no hay quien decida: es un problema de entorno, no de la app ni del agente.
+    runOk = false;
+    verdict = "inconclusive-environment";
+    verdictReason = error.message;
+    stopReason = "ai-provider-failed";
+    emit("loop_state", { state: "stopped", reason: stopReason });
   } finally {
     if (context) await context.close();
     if (shouldRecordVideo && pageVideo) {

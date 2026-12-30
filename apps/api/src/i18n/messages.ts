@@ -56,6 +56,14 @@ export const messages = {
   "run.notFound": { en: "run not found", es: "run no encontrado" },
 
   "assist.emptyLlmResponse": { en: "empty LLM response", es: "Respuesta LLM vacía" },
+  "assist.aiTimeout": {
+    en: "The AI took too long to respond, so the run was stopped. This is not a failure of your app.",
+    es: "La IA superó el tiempo de espera y se cortó el run. No es una falla de tu app.",
+  },
+  "assist.aiUnavailable": {
+    en: "The AI did not respond ({detail}), so the run was stopped. Check its connection, key or credit. This is not a failure of your app.",
+    es: "La IA no respondió ({detail}) y se cortó el run. Revisá su conexión, clave o saldo. No es una falla de tu app.",
+  },
   "assist.planTimeout": { en: "timeout generating assisted plan", es: "Timeout al generar plan asistido" },
   "assist.planGenerationFailed": {
     en: "could not generate assisted plan",

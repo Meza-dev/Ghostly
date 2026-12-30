@@ -1,5 +1,5 @@
-import { buildJudgeUserPrompt, JUDGE_SYSTEM_PROMPT, safeParseRunInput, validateJudgeVerdict } from "@ghostly-io/runner";
-import { type Lang } from "../i18n/pick.js";
+import { AiProviderError, buildJudgeUserPrompt, JUDGE_SYSTEM_PROMPT, safeParseRunInput, validateJudgeVerdict } from "@ghostly-io/runner";
+import { msg, type Lang } from "../i18n/pick.js";
 import type {
   HealerContext,
   HealerFn,
@@ -28,14 +28,6 @@ type PlanProgressLite = {
   note?: string;
 };
 type StrategistContextWithPlan = StrategistContext & { planProgress?: PlanProgressLite[] };
-
-export class AssistOrchestratorError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
 
 const SELECTOR_FATIGUE_KEY_SEP = "::SEP::";
 
@@ -478,35 +470,41 @@ function debugLog(label: string, data: Record<string, unknown>): void {
   console.info(line);
 }
 
+const PROVIDER_RETRY_DELAY_MS = 1_000;
+
+function toAiProviderError(error: LlmError, lang: Lang): AiProviderError {
+  if (error.status === 504) return new AiProviderError(msg("assist.aiTimeout", lang));
+  // Solo el código: el resto del mensaje puede traer datos de la cuenta y va al log de debug.
+  const detail = /^HTTP \d{3}/.exec(error.message)?.[0] ?? error.providerId;
+  return new AiProviderError(msg("assist.aiUnavailable", lang, { detail }));
+}
+
+/**
+ * Llama a la IA con un reintento si no responde. Una respuesta que llega pero no
+ * es JSON se devuelve vacía: ahí la IA sí contestó y cada rol ya sabe seguir.
+ */
 async function callLlmJson(
   system: string,
   user: string,
-  timeoutMs: number,
-  label: string = "llm",
+  opts: OrchestratorOptions,
+  label: string,
   image?: { base64: string; mimeType: string },
 ): Promise<Record<string, unknown>> {
-  try {
-    return await completeJson(
-      [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      { timeoutMs, label, ...(image ? { image } : {}) },
-    );
-  } catch (error) {
-    if (error instanceof LlmError && error.status === 504) {
-      debugLog(label, { stage: "timeout", timeoutMs });
-      throw new AssistOrchestratorError("Timeout al consultar LLM", 504);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await completeJson(
+        [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        { timeoutMs: opts.llmTimeoutMs, label, ...(image ? { image } : {}) },
+      );
+    } catch (error) {
+      debugLog(label, { stage: "error", attempt, message: error instanceof Error ? error.message : String(error) });
+      if (!(error instanceof LlmError)) return {};
+      if (attempt === 2) throw toAiProviderError(error, opts.lang);
+      await new Promise((resolve) => setTimeout(resolve, PROVIDER_RETRY_DELAY_MS));
     }
-    if (error instanceof LlmError) {
-      debugLog(label, { stage: "error", message: error.message });
-      throw new AssistOrchestratorError("LLM no disponible", 502);
-    }
-    debugLog(label, {
-      stage: "error",
-      message: error instanceof Error ? error.message : String(error),
-    });
-    throw new AssistOrchestratorError("Error LLM", 502);
   }
 }
 
@@ -664,9 +662,9 @@ export function createStrategist(opts: OrchestratorOptions): StrategistFn {
     const raw: Record<string, unknown> = await callLlmJson(
       STRATEGIST_SYSTEM + languageDirective(opts.lang),
       user,
-      opts.llmTimeoutMs,
+      opts,
       "strategist",
-    ).catch(() => ({}) as Record<string, unknown>);
+    );
     const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
     const steps = applyStepFilters(
       coerceStepsArray(rawSteps).slice(0, opts.chunkSize),
@@ -712,9 +710,9 @@ export function createHealer(opts: OrchestratorOptions): HealerFn {
     const raw: Record<string, unknown> = await callLlmJson(
       HEALER_SYSTEM + languageDirective(opts.lang),
       user,
-      opts.llmTimeoutMs,
+      opts,
       "healer",
-    ).catch(() => ({}) as Record<string, unknown>);
+    );
     const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
     const steps = applyStepFilters(coerceStepsArray(rawSteps).slice(0, 3), ctx.snapshot.treeMarkdown);
     const rationale = typeof raw.rationale === "string" ? raw.rationale : undefined;
@@ -773,7 +771,7 @@ export function createJudge(opts: OrchestratorOptions): JudgeFn {
       imageAttached: Boolean(image),
     });
     const verdict = await validateJudgeVerdict(() =>
-      callLlmJson(JUDGE_SYSTEM_PROMPT + languageDirective(opts.lang), user, opts.llmTimeoutMs, "judge", image),
+      callLlmJson(JUDGE_SYSTEM_PROMPT + languageDirective(opts.lang), user, opts, "judge", image),
     );
     debugLog("judge", {
       stage: "verdict",
