@@ -45,6 +45,16 @@ describe("valores cargados en las acciones", () => {
     "#client_secret",
     "#pin",
     "[name=pin_code]",
+    "#otpCode",
+    "#pinCode",
+    "#userPin",
+    "#cvvInput",
+    "#OTPCode",
+    "#cardNumber",
+    "#securityCode",
+    '[aria-label="API key"]',
+    '[aria-label="Card number"]',
+    '[aria-label="Código de seguridad"]',
     "#pwd",
     '[aria-label="Número de tarjeta"]',
     "#otp",
@@ -57,7 +67,7 @@ describe("valores cargados en las acciones", () => {
   });
 
   it("no confunde campos comunes con secretos", () => {
-    for (const selector of ["#shipping", "[data-testid=customer-card] input", "#option", "#passenger-name", "#palabra-clave"]) {
+    for (const selector of ["#shipping", "[data-testid=customer-card] input", "#option", "#passenger-name", "#palabra-clave", "#palabraClave", "#pinnedNote", "#shippingCode"]) {
       expect(promptFor([{ action: "fill", selector, value: "dato" }])).toContain(`fill ${selector} = "dato"`);
     }
   });
