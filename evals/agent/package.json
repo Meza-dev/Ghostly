@@ -1,0 +1,10 @@
+{
+  "name": "ghostly-agent-evals",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "cd ../../apps/playground && ../api/node_modules/.bin/tsx ../../evals/agent/check-tasks.ts",
+    "eval": "promptfoo eval --no-cache --repeat 3 -j 4 -o results/results.json"
+  },
+  "devDependencies": { "promptfoo": "0.128.0" }
+}
