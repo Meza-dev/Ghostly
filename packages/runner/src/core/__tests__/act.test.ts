@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Actor } from "../act.js";
+import { alreadyThere } from "../screen.js";
 
 let browser: Browser;
 let server: Server;
@@ -96,6 +97,16 @@ describe("Actor", () => {
     }
   });
 
+  it("un nombre pedido después de otro paso es el que aparece, no el que ya estaba en el menú", async () => {
+    const actor = await open(`<nav><a href="#old">House</a></nav><input aria-label="Find" oninput="setTimeout(()=>{if(document.querySelector('button'))return;const b=document.createElement('button');b.textContent='House, press enter to select';b.onclick=()=>{b.textContent='Picked'};document.body.append(b)},100)">`);
+    const known = alreadyThere(await actor.look(), "House");
+    await actor.perform({ do: "fill", target: { name: "Find" }, value: "Hou" });
+    expect((await actor.perform({ do: "click", target: { name: "House", known } })).status).toBe("done");
+    expect((await actor.look()).controls.map((c) => c.name)).toContain("Picked");
+    // Si no aparece ninguno nuevo, era el que ya estaba.
+    const same = await open(`<a href="#old">House</a><input aria-label="Find">`);
+    expect((await same.perform({ do: "click", target: { name: "House", known: alreadyThere(await same.look(), "House") } })).after.url).toContain("#old");
+  });
   it("marca una casilla escondida detrás de su dibujo, con clic o con marcar", async () => {
     for (const step of [click("Done"), { do: "check", target: { name: "Done" } } as const]) {
       const a = await open(`<label style="display:inline-block;padding:4px"><input type="checkbox" aria-label="Done" style="position:absolute;left:-9999px"><span>☐</span></label>`);

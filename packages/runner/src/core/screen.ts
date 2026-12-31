@@ -23,7 +23,11 @@ export type Screen = {
  * Identifica un control entre dos lecturas de la pantalla, aunque la página lo haya vuelto a dibujar.
  * `loose`: el que no está en ninguna fila, cuando en las filas hay otros que se llaman igual.
  */
-export type Target = { kind?: Control["kind"]; name: string; row?: string; loose?: true; place?: string; testId?: string; nth?: number };
+export type Target = {
+  kind?: Control["kind"]; name: string; row?: string; loose?: true; place?: string; testId?: string; nth?: number;
+  /** Se pidió uno que todavía no estaba, y estos con el mismo nombre ya estaban: no son ese. */
+  known?: string[];
+};
 
 type Reading = { screen: Screen; elementOf: (control: Control) => Promise<ElementHandle<Element>> };
 
@@ -81,6 +85,12 @@ const rowName = (row: string): string => plain(row.replace(/\[[x ]\]/g, " "));
 
 export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[] };
 
+// Sin la sección: recién se anota cuando aparece otro igual.
+const looksLike = (c: Control) => `${c.kind}|${c.name}|${c.row ?? ""}`;
+const mentions = (c: Control, name: string) => ` ${plain(c.name)} `.includes(` ${plain(name)} `);
+/** Los controles con ese nombre que ya se ven, para no confundirlos con uno que va a aparecer. */
+export const alreadyThere = (screen: Screen, name: string): string[] => screen.controls.filter((c) => mentions(c, name)).map(looksLike);
+
 /** Busca un control por lo que se ve. Nunca elige entre dos posibles. */
 export function findControl(screen: Screen, target: Target): Match {
   const name = plain(target.name);
@@ -90,9 +100,19 @@ export function findControl(screen: Screen, target: Target): Match {
   if (byTestId.length === 1 && byTestId[0]) return { control: byTestId[0] };
   if (row) pool = pool.filter((c) => c.row && ` ${rowName(c.row)} `.includes(` ${row} `));
   if (target.loose) pool = pool.filter((c) => c.row === undefined);
+  if (target.known) {
+    const old = [...target.known];
+    // Lo nuevo puede traer texto de más: "House, press enter to select".
+    pool = pool.filter((c) => {
+      if (!mentions(c, target.name)) return false;
+      const at = old.indexOf(looksLike(c));
+      if (at >= 0) old.splice(at, 1);
+      return at < 0;
+    });
+  }
   const exact = pool.filter((c) => c.name === target.name);
   let found = exact.length > 0 ? exact : pool.filter((c) => plain(c.name) === name);
-  if (found.length === 0 && name) found = pool.filter((c) => ` ${plain(c.name)} `.includes(` ${name} `));
+  if (found.length === 0 && name) found = pool.filter((c) => mentions(c, name));
   if (found.length > 1 && target.place) {
     const here = found.filter((c) => c.place === target.place);
     if (here.length > 0) found = here;

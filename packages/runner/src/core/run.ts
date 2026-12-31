@@ -146,7 +146,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return fresh.get(key);
     };
 
-    const plan = async (why: string): Promise<Plan> => {
+    /** `spent`: controles que ya llevaron a dar una vuelta. No se le ofrecen a la IA, porque explicárselo no alcanza. */
+    const plan = async (why: string, spent = new Set<string>()): Promise<Plan> => {
+      const offered = { ...screen, controls: screen.controls.filter((c) => !spent.has(plain(c.name))) };
       let note = why;
       const here = new Set(screen.lists.flatMap((l) => l.rows.map((r) => r.cells.join("|"))));
       const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
@@ -155,10 +157,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       for (let attempt = 0; attempt < 2; attempt += 1) {
         // La última consulta queda reservada para la revisión final.
         if (callsLeft() <= 1) throw new Stopped("ai-calls-exhausted");
-        const raw = await ask("planner", PLANNER_SYSTEM_PROMPT, buildPlannerPrompt({ goal, screen, otherPages, results, reason: note }));
+        const raw = await ask("planner", PLANNER_SYSTEM_PROMPT, buildPlannerPrompt({ goal, screen: offered, otherPages, results, reason: note }));
         const read = readPlan(raw, screen);
-        if ("plan" in read) return read.plan;
-        note = `${why} Tu respuesta anterior no se pudo usar: ${read.error}.`;
+        const again = "plan" in read ? read.plan.steps.find((s) => "target" in s && spent.has(plain(s.target.name))) : undefined;
+        if ("plan" in read && !again) return read.plan;
+        note = `${why} Tu respuesta anterior no se pudo usar: ${"error" in read ? read.error : `${again ? describeStep(again, true) : ""} ya se probó y no avanza`}.`;
       }
       throw new Stopped("plan-unusable");
     };
@@ -224,8 +227,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (trouble.status === "rejected") refused.add(attemptOf(trouble));
         why = explain(trouble);
       }
+      let spent: Set<string> | undefined;
       for (;;) {
-        const next = await plan(why);
+        const next = await plan(why, spent);
+        spent = undefined;
         if (next.expect.length > 0) expect = next.expect;
         emit("plan_chunk", { steps: next.steps.map((s) => ({ ...toStep(s, controlFor(s, screen), hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: next.more, reason: why });
         if (next.blocked) {
@@ -239,7 +244,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const from = screen.url;
         if (next.steps.length > 0 && (walked.has(walk) || walked.has(trip))) {
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
-          why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar. Probá otro camino: un menú, más opciones, editar u otra sección.`;
+          why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar: no lo repitas, eso solo abre otra página. Elegí un control distinto de ESTA pantalla: un botón de más acciones u opciones, un menú, editar u otra sección.`;
+          spent = new Set(next.steps.flatMap((s) => ("target" in s ? [plain(s.target.name)] : [])));
           continue;
         }
         // Misma pantalla y misma respuesta: insistir no cambia nada.

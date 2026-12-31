@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { findControl, plain, type Control, type Target } from "./screen.js";
+import { findControl, plain, targetOf, type Control, type Target } from "./screen.js";
 import { shows, type Change, type Expectation } from "./verify.js";
 
 /** Un paso guardado. Una contraseña nunca se guarda: `at` dice en qué parte del objetivo está escrita. */
@@ -72,7 +72,8 @@ function save(goal: string, r: StepResult, touched: Set<string>): SavedStep | un
   if (s.do === "open" || !r.control) return undefined;
   // "El segundo" de varios iguales depende del orden de hoy.
   if (s.target.nth !== undefined) return undefined;
-  let target: Target = s.target;
+  let target: Target = s.target.known ? targetOf(r.before, r.control) : s.target;
+  if (target.nth !== undefined) return undefined;
   const lands = (t: Target) => {
     const match = findControl(r.before, t);
     return "control" in match && match.control.id === r.control?.id;

@@ -124,12 +124,15 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect(prompts.some((p) => p.includes('"Luis" ya no está en esta lista'))).toBe(true);
     expect(result.verdict).toBe(verdict);
   });
-  it("si la IA da vueltas entre las mismas pantallas, se le avisa una vez y después se corta", async () => {
+  it("si la IA da vueltas entre las mismas pantallas, se le saca ese control y, si insiste, se corta", async () => {
     mode = "archive";
     const around = { steps: [{ do: "click", on: { name: "Archived" } }], more: true };
     const warned = (prompts: string[]) => prompts.filter((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).length;
     const lost = await run({ planner: [login, around], judge: [{ ...ok, verdict: "agent-failed" }] }, "archive Luis");
-    expect(warned(lost.prompts)).toBe(1);
+    // La segunda es porque insistió con un control que ya no se le ofrecía.
+    expect(warned(lost.prompts)).toBe(2);
+    const offered = lost.prompts.filter((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).map((p) => p.split("PANTALLA ACTUAL:")[1]);
+    expect(offered.join()).not.toContain('"Archived"');
     expect(lost.result.verdict).toBe("fail-agent-lost");
   });
   it("reconoce la vuelta entre dos páginas aunque su texto cambie", async () => {

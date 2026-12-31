@@ -116,12 +116,20 @@ export class Actor {
 
   /** Busca el control; espera si todavía no está y recorre las páginas de la lista si se pidió una fila. */
   private async locate(target: Target): Promise<Found> {
-    const end = Date.now() + (this.opts.findMs ?? 4_000);
+    const wait = this.opts.findMs ?? 4_000;
+    const end = Date.now() + wait;
+    const settled = Date.now() + wait / 2;
     for (;;) {
       const { screen, elementOf } = await readScreen(this.page);
       const match = findControl(screen, target);
       if ("control" in match) return { screen, control: match.control, element: await elementOf(match.control) };
       if (match.problem === "ambiguous") return { screen, ...match };
+      // No apareció ninguno nuevo: se hablaba del que ya estaba.
+      if (target.known && Date.now() > settled) {
+        const { known: _, ...rest } = target;
+        const old = findControl(screen, rest);
+        if ("control" in old) return { screen, control: old.control, element: await elementOf(old.control) };
+      }
       if (Date.now() > end) {
         if (target.row && (await this.turnPages(target))) return this.locateNow(target);
         return { screen, ...match };

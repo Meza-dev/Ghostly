@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { describeScreen, targetOf, type Screen, type Target } from "./screen.js";
+import { alreadyThere, describeScreen, targetOf, type Screen, type Target } from "./screen.js";
 import type { Expectation } from "./verify.js";
 
 export const PLANNER_SYSTEM_PROMPT = `Planificás pruebas de aplicaciones web. Recibís un OBJETIVO y la PANTALLA actual, con cada control numerado entre corchetes. Un programa ejecuta tus pasos y comprueba los datos; vos solo decidís qué hacer.
@@ -83,7 +83,11 @@ export function readPlan(raw: unknown, screen: Screen): { plan: Plan } | { error
       if (control.kind === "field" && s.do === "choose") action = "fill";
       const expected = { fill: ["field"], choose: ["select"], check: ["check", "radio"], uncheck: ["check"] }[action as string];
       if (expected && !expected.includes(control.kind)) return { error: `"${s.do}" no se puede usar en [${s.on}] "${control.name}"` };
-    } else target = { name: s.on.name, ...(s.on.row ? { row: s.on.row } : {}) };
+    } else {
+      // Lo que ya se ve se elige por número: un nombre, después de otro paso, habla de algo que ese paso va a mostrar.
+      const known = steps.length > 0 && !s.on.row ? alreadyThere(screen, s.on.name) : [];
+      target = { name: s.on.name, ...(s.on.row ? { row: s.on.row } : {}), ...(known.length > 0 ? { known } : {}) };
+    }
     if ("value" in s) steps.push({ do: action as "fill" | "choose", target, value: s.value });
     else steps.push({ do: s.do as "click" | "check" | "uncheck", target });
   }
