@@ -1,0 +1,94 @@
+import { chromium, type Browser, type Page } from "playwright";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describeScreen, findControl, readScreen, targetOf, type Screen } from "../screen.js";
+
+let browser: Browser;
+let page: Page;
+beforeAll(async () => {
+  browser = await chromium.launch();
+  page = await browser.newPage();
+});
+afterAll(() => browser.close());
+
+const show = async (html: string): Promise<Screen> => {
+  await page.setContent(html);
+  return (await readScreen(page)).screen;
+};
+const names = (s: Screen) => s.controls.map((c) => `${c.kind}:${c.name}`);
+
+describe("readScreen", () => {
+  it("nombra los controles como los lee una persona, sin data-testid", async () => {
+    const s = await show(`<form><label for="a">Nombre</label><input id="a" value="Ana">
+      <label>Correo <input type="email"></label><input placeholder="Buscar"><p>Teléfono</p><input name="tel">
+      <label><input type="checkbox" checked> Activo</label><button aria-label="Cerrar">✕</button><a href="/x">Ver</a></form>`);
+    expect(names(s)).toEqual(["field:Nombre", "field:Correo", "field:Buscar", "field:Teléfono", "check:Activo", "button:Cerrar", "link:Ver"]);
+    expect(s.controls[0]?.value).toBe("Ana");
+    expect(s.controls[1]?.format).toBe("email");
+    expect(s.controls[4]?.checked).toBe(true);
+  });
+
+  it("nunca muestra el contenido de un campo secreto", async () => {
+    const s = await show(`<label>Clave <input type="password" value="hunter2"></label><label>API token <input value="abc123"></label>`);
+    expect(JSON.stringify(s)).not.toMatch(/hunter2|abc123/);
+    expect(s.controls.map((c) => c.value)).toEqual(["[oculto]", "[oculto]"]);
+  });
+
+  it("lee una tabla y distingue los botones iguales por su fila", async () => {
+    const s = await show(`<table><thead><tr><th>Nombre</th><th>Ciudad</th><th></th></tr></thead><tbody>
+      <tr><td>Ana</td><td>Rosario</td><td><button>Editar</button></td></tr><tr><td>Luis</td><td>Salta</td><td><button>Editar</button></td></tr></tbody></table>`);
+    expect(s.lists).toEqual([{ columns: ["Nombre", "Ciudad", ""], rows: [{ id: 1, cells: ["Ana", "Rosario", ""] }, { id: 2, cells: ["Luis", "Salta", ""] }] }]);
+    expect(findControl(s, { name: "Editar" })).toMatchObject({ problem: "ambiguous" });
+    expect(findControl(s, { name: "Editar", row: "Luis" })).toMatchObject({ control: { id: 2, row: "Luis | Salta" } });
+  });
+
+  it("lee tarjetas repetidas como filas, y no confunde los campos de un formulario con datos", async () => {
+    const card = (n: string) => `<div class="card"><h3>${n}</h3><p>${n}@x.test</p><button>Quitar</button></div>`;
+    const s = await show(`<div>${card("Uno")}${card("Dos")}</div><form><div class="f"><label>A <input></label></div><div class="f"><label>B <input></label></div></form>`);
+    expect(s.lists.map((l) => l.rows.map((r) => r.cells))).toEqual([[["Uno", "Uno@x.test"], ["Dos", "Dos@x.test"]]]);
+  });
+
+  it("con un diálogo abierto solo ofrece lo que se puede usar, aunque el diálogo no esté marcado como tal", async () => {
+    const s = await show(`<button>Eliminar</button><div style="height:3000px"></div><button>Abajo</button>
+      <div style="position:fixed;inset:0;background:#0008"><div style="background:#fff"><p>¿Eliminar a Ana?</p><button>Cancelar</button><button data-testid="confirm-ok">Confirmar</button></div></div>`);
+    expect(s.covered).toBe(true);
+    expect(names(s)).toEqual(["button:Cancelar", "button:Confirmar"]);
+    expect(s.text).toContain("¿Eliminar a Ana?");
+  });
+
+  it("incluye lo que quedó fuera de la ventana cuando nada lo tapa", async () => {
+    expect(names(await show(`<div style="height:3000px"></div><button>Abajo</button>`))).toEqual(["button:Abajo"]);
+  });
+
+  it("reconoce elementos clickeables sin rol", async () => {
+    expect(names(await show(`<div style="cursor:pointer"><span>Abrir panel</span></div><div>Texto</div>`))).toEqual(["button:Abrir panel"]);
+  });
+
+  it("numera los controles y muestra opciones en el texto para la IA", async () => {
+    const text = describeScreen(await show(`<label>Rubro <select><option>Uno</option><option selected>Dos</option></select></label><button disabled>Guardar</button>`));
+    expect(text).toContain('[1] lista "Rubro" = "Dos" opciones: "Uno", "Dos"');
+    expect(text).toContain('[2] botón "Guardar" deshabilitado');
+  });
+});
+
+describe("findControl", () => {
+  it("encuentra el mismo control después de que la página se vuelve a dibujar", async () => {
+    const html = (extra: string) => `<ul>${extra}<li>Ana <button>Ver</button></li><li>Luis <button>Ver</button></li></ul>`;
+    const before = await show(html(""));
+    const luis = targetOf(before, before.controls[1]!);
+    const after = await show(html("<li>Zoe <button>Ver</button></li>"));
+    expect(findControl(after, luis)).toMatchObject({ control: { id: 3, row: "Luis" } });
+  });
+
+  it("ignora tildes y mayúsculas, y prefiere el nombre exacto", async () => {
+    const s = await show(`<button>Crear pedido</button><button>Crear pedido urgente</button><button>Más opciones</button>`);
+    expect(findControl(s, { name: "crear PEDIDO" })).toMatchObject({ control: { id: 1 } });
+    expect(findControl(s, { name: "mas opciones" })).toMatchObject({ control: { id: 3 } });
+    expect(findControl(s, { name: "Guardar" })).toMatchObject({ problem: "missing" });
+  });
+
+  it("devuelve el elemento real del control elegido", async () => {
+    await page.setContent(`<button>Uno</button><button>Dos</button>`);
+    const { screen, elementOf } = await readScreen(page);
+    expect(await (await elementOf(screen.controls[1]!)).textContent()).toBe("Dos");
+  });
+});

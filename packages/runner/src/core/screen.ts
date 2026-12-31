@@ -1,0 +1,131 @@
+import type { ElementHandle, Page } from "playwright";
+import { describeTypedValue } from "../assist/redaction.js";
+import { scanPage, type RawControl, type RawScan } from "./scan-page.js";
+
+/** Un control que una persona podría usar ahora mismo. `id` es el número que ve la IA. */
+export type Control = Omit<RawControl, "elementIndex"> & { id: number };
+export type DataList = RawScan["lists"][number];
+
+/** Lo que se ve en la pantalla, sin selectores. */
+export type Screen = {
+  url: string;
+  title: string;
+  headings: string[];
+  controls: Control[];
+  lists: DataList[];
+  /** Texto suelto: avisos, párrafos, totales. */
+  text: string[];
+  /** Hay algo tapando la página (un diálogo): `controls` trae solo lo que se puede usar. */
+  covered: boolean;
+};
+
+/** Identifica un control entre dos lecturas de la pantalla, aunque la página lo haya vuelto a dibujar. */
+export type Target = { kind?: Control["kind"]; name: string; row?: string; place?: string; testId?: string; nth?: number };
+
+type Reading = { screen: Screen; elementOf: (control: Control) => Promise<ElementHandle<Element>> };
+
+// Algunos compiladores agregan llamadas a `__name`, que adentro de la página no existe.
+const SCAN_SCRIPT = `(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`;
+
+async function read(page: Page): Promise<Reading> {
+  const handle = await page.evaluateHandle<ReturnType<typeof scanPage>>(SCAN_SCRIPT);
+  const raw = await handle.evaluate((r) => r.scan);
+  const indexes = raw.controls.map((c) => c.elementIndex);
+  const controls = raw.controls.map(({ elementIndex: _, ...c }, i): Control => ({
+    ...c,
+    id: i + 1,
+    ...(c.value !== undefined ? { value: c.secret && c.value ? "[oculto]" : describeTypedValue(`${c.name} ${c.testId ?? ""}`, c.value) } : {}),
+  }));
+  return {
+    screen: { ...raw, url: page.url(), title: await page.title(), controls },
+    elementOf: async (control) => {
+      const found = await handle.evaluateHandle((r, i) => r.elements[i] as Element, indexes[control.id - 1] ?? -1);
+      const element = found.asElement();
+      if (!element) throw new Error(`Control ${control.id} sin elemento`);
+      return element as ElementHandle<Element>;
+    },
+  };
+}
+
+/** Si la página navega mientras se lee, se vuelve a leer: no es una falla. */
+export async function readScreen(page: Page): Promise<Reading> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await read(page);
+    } catch (error) {
+      if (attempt >= 4 || page.isClosed()) throw error;
+      await page.waitForLoadState("domcontentloaded").catch(() => undefined);
+      await page.waitForTimeout(200);
+    }
+  }
+}
+
+/** Minúsculas, sin tildes ni signos: para comparar nombres, nunca para decidir qué hacer. */
+export const plain = (text: string): string =>
+  text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}@.]+/gu, " ").trim();
+
+export function targetOf(screen: Screen, control: Control): Target {
+  const { kind, name, row, place, testId } = control;
+  const twins = screen.controls.filter((c) => c.kind === kind && c.name === name && c.row === row && c.place === place);
+  const nth = twins.indexOf(control);
+  return { kind, name, ...(row ? { row } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}), ...(nth > 0 ? { nth } : {}) };
+}
+
+export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[] };
+
+/** Busca un control por lo que se ve. Nunca elige entre dos posibles. */
+export function findControl(screen: Screen, target: Target): Match {
+  const name = plain(target.name);
+  const row = target.row ? plain(target.row) : "";
+  let pool = screen.controls.filter((c) => !target.kind || c.kind === target.kind);
+  const byTestId = target.testId ? pool.filter((c) => c.testId === target.testId) : [];
+  if (byTestId.length === 1 && byTestId[0]) return { control: byTestId[0] };
+  if (row) pool = pool.filter((c) => c.row && ` ${plain(c.row)} `.includes(` ${row} `));
+  const exact = pool.filter((c) => c.name === target.name);
+  let found = exact.length > 0 ? exact : pool.filter((c) => plain(c.name) === name);
+  if (found.length === 0 && name) found = pool.filter((c) => ` ${plain(c.name)} `.includes(` ${name} `));
+  if (found.length > 1 && target.place) {
+    const here = found.filter((c) => c.place === target.place);
+    if (here.length > 0) found = here;
+  }
+  const only = found[target.nth ?? 0];
+  if (only && (found.length === 1 || target.nth !== undefined)) return { control: only };
+  return { problem: found.length > 1 ? "ambiguous" : "missing", candidates: found };
+}
+
+const KIND_LABEL: Record<Control["kind"], string> = {
+  button: "botón", link: "enlace", field: "campo", select: "lista", check: "casilla", radio: "opción", file: "archivo",
+};
+
+function describeControl(c: Control): string {
+  const bits = [`[${c.id}] ${KIND_LABEL[c.kind]} "${c.name}"`];
+  if (c.place) bits.push(`(${c.place})`);
+  if (c.checked !== undefined) bits.push(c.checked ? "= marcada" : "= sin marcar");
+  else if (c.value !== undefined) bits.push(`= "${c.value}"`);
+  if (c.options) bits.push(`opciones: ${c.options.map((o) => `"${o}"`).join(", ")}`);
+  if (c.format) bits.push(`formato ${c.format}`);
+  if (c.disabled) bits.push("deshabilitado");
+  return bits.join(" ");
+}
+
+const MAX_ROWS = 60;
+
+/** La pantalla en texto, para la IA. */
+export function describeScreen(screen: Screen): string {
+  const out = [`Dirección: ${screen.url}`, `Título: ${screen.title}`];
+  if (screen.headings.length > 0) out.push(`Encabezados: ${screen.headings.join(" / ")}`);
+  if (screen.covered) out.push("Hay un diálogo abierto: solo se puede usar lo que figura abajo.");
+  screen.lists.forEach((list, i) => {
+    out.push("", `Lista ${i + 1}${list.columns.length > 0 ? ` (${list.columns.join(" | ")})` : ""}: ${list.rows.length} filas`);
+    for (const row of list.rows.slice(0, MAX_ROWS)) {
+      const own = screen.controls.filter((c) => c.rowId === row.id);
+      out.push(`- ${row.cells.join(" | ")}${own.length > 0 ? `  → ${own.map((c) => describeControl(c)).join(", ")}` : ""}`);
+    }
+    if (list.rows.length > MAX_ROWS) out.push(`- … y ${list.rows.length - MAX_ROWS} filas más`);
+  });
+  const listed = new Set(screen.lists.flatMap((l) => l.rows.slice(0, MAX_ROWS).map((r) => r.id)));
+  const loose = screen.controls.filter((c) => c.rowId === undefined || !listed.has(c.rowId));
+  if (loose.length > 0) out.push("", "Controles:", ...loose.map((c) => `- ${describeControl(c)}`));
+  if (screen.text.length > 0) out.push("", "Texto:", ...screen.text.map((t) => `- ${t}`));
+  return out.join("\n");
+}

@@ -1,0 +1,309 @@
+/// <reference lib="dom" />
+
+export type RawControl = {
+  elementIndex: number;
+  kind: "button" | "link" | "field" | "select" | "check" | "radio" | "file";
+  name: string;
+  /** Texto de la fila o tarjeta a la que pertenece. */
+  row?: string;
+  rowId?: number;
+  /** Grupo o sección, cuando ayuda a distinguirlo. */
+  place?: string;
+  value?: string;
+  checked?: boolean;
+  options?: string[];
+  /** Tipo de campo que exige un formato: email, number, date. */
+  format?: string;
+  disabled?: boolean;
+  secret?: boolean;
+  testId?: string;
+};
+
+export type RawScan = {
+  headings: string[];
+  controls: RawControl[];
+  lists: Array<{ columns: string[]; rows: Array<{ id: number; cells: string[] }> }>;
+  text: string[];
+  covered: boolean;
+};
+
+/**
+ * Lee la página. Se ejecuta ADENTRO del navegador: no puede usar nada de afuera de la función.
+ * Reconoce estructura (tablas, grupos que se repiten, qué tapa a qué), nunca el significado de las palabras.
+ */
+export function scanPage(): { scan: RawScan; elements: Element[] } {
+  const clean = (s: string | null | undefined, max = 160) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const kids = (el: Element): Element[] => Array.from((el.shadowRoot ?? el).children);
+  const parentOf = (el: Element): Element | null => el.parentElement ?? ((el.getRootNode() as ShadowRoot).host ?? null);
+  const up = (el: Element, test: (e: Element) => boolean): Element | null => {
+    for (let e: Element | null = el; e; e = parentOf(e)) if (test(e)) return e;
+    return null;
+  };
+  const tag = (el: Element) => el.tagName.toLowerCase();
+  const role = (el: Element) => (el.getAttribute("role") ?? "").toLowerCase();
+  const visible = (el: Element) => {
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return false;
+    return el.checkVisibility({ opacityProperty: true, visibilityProperty: true } as CheckVisibilityOptions);
+  };
+
+  const all: Element[] = [];
+  const walk = (el: Element) => {
+    if (["script", "style", "noscript", "template", "head"].includes(tag(el))) return;
+    all.push(el);
+    for (const k of kids(el)) walk(k);
+  };
+  walk(document.body);
+
+  // --- Controles -----------------------------------------------------------
+  const kindOf = (el: Element): RawControl["kind"] | undefined => {
+    const t = tag(el);
+    const r = role(el);
+    if (t === "input") {
+      const type = (el as HTMLInputElement).type;
+      if (type === "hidden") return undefined;
+      if (type === "checkbox") return "check";
+      if (type === "radio") return "radio";
+      if (type === "file") return "file";
+      if (["button", "submit", "reset", "image"].includes(type)) return "button";
+      return "field";
+    }
+    if (t === "textarea" || r === "textbox" || r === "searchbox" || r === "spinbutton") return "field";
+    if ((el as HTMLElement).isContentEditable && !(el.parentElement?.isContentEditable)) return "field";
+    if (t === "select") return "select";
+    if (r === "checkbox" || r === "switch" || r === "menuitemcheckbox") return "check";
+    if (r === "radio" || r === "menuitemradio") return "radio";
+    if (t === "button" || t === "summary" || ["button", "menuitem", "option", "tab", "combobox", "treeitem"].includes(r)) return "button";
+    if ((t === "a" && el.hasAttribute("href")) || r === "link") return "link";
+    return undefined;
+  };
+  const kinds = new Map<Element, RawControl["kind"]>();
+  for (const el of all) {
+    const kind = kindOf(el);
+    if (kind) kinds.set(el, kind);
+  }
+  const isControl = (el: Element) => kinds.has(el);
+  // Elementos sin rol que igual son clickeables: la página los muestra con la manito.
+  const pointer = (el: Element) => getComputedStyle(el).cursor === "pointer";
+  const holdsControl = (el: Element): boolean => kids(el).some((k) => isControl(k) || holdsControl(k));
+  for (const el of all) {
+    if (isControl(el) || tag(el) === "label" || !pointer(el) || !visible(el)) continue;
+    const parent = parentOf(el);
+    if ((parent && pointer(parent)) || up(el, isControl) || holdsControl(el) || up(el, (e) => tag(e) === "label")) continue;
+    if (clean(el.textContent) || el.getAttribute("aria-label") || el.getAttribute("title")) kinds.set(el, "button");
+  }
+
+  /** Texto visible de un elemento, sin el de los controles que tiene adentro. */
+  const ownText = (el: Element, skip: (e: Element) => boolean): string => {
+    const parts: string[] = [];
+    const go = (e: Element) => {
+      for (const n of Array.from((e.shadowRoot ?? e).childNodes)) {
+        if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? "");
+        else if (n instanceof Element && !skip(n) && !["script", "style", "option"].includes(tag(n)) && visible(n)) {
+          parts.push(" ");
+          go(n);
+          parts.push(" ");
+        }
+      }
+    };
+    go(el);
+    return clean(parts.join(""), 400);
+  };
+  const isInput = (e: Element) => ["field", "select", "check", "radio", "file"].includes(kinds.get(e) ?? "");
+  const labelsOf = (el: Element): Element[] => {
+    const own = Array.from((el as HTMLInputElement).labels ?? []);
+    const wrap = up(el, (e) => tag(e) === "label");
+    return own.length > 0 || !wrap ? own : [wrap];
+  };
+  const nameOf = (el: Element, kind: RawControl["kind"]): string => {
+    const root = el.getRootNode() as Document | ShadowRoot;
+    const by = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => clean(root.getElementById?.(id)?.textContent)).join(" ");
+    const direct = clean(by) || clean(el.getAttribute("aria-label"));
+    if (direct) return direct;
+    const label = clean(labelsOf(el).map((l) => ownText(l, isInput)).join(" "), 80);
+    if (label) return label;
+    if (kind === "button" || kind === "link" || kind === "check" || kind === "radio") {
+      const text = clean((el as HTMLElement).innerText, 80) || (tag(el) === "input" ? clean((el as HTMLInputElement).value) : "");
+      if (text) return text;
+      const picture = el.querySelector("img[alt], svg title, [aria-label]");
+      const alt = clean(picture?.getAttribute("alt") || picture?.getAttribute("aria-label") || picture?.textContent);
+      if (alt) return alt;
+    }
+    const hint = clean(el.getAttribute("title")) || clean(el.getAttribute("placeholder"));
+    if (hint) return hint;
+    // Sin etiqueta: el texto que tiene justo antes, como lo leería una persona.
+    for (let e: Element | null = el, i = 0; e && i < 3; e = parentOf(e), i += 1) {
+      const before = e.previousElementSibling;
+      const text = before && !holdsControl(before) && !isControl(before) ? ownText(before, isControl) : "";
+      if (text) return clean(text, 80);
+    }
+    return clean(el.getAttribute("name") || el.id || el.getAttribute("data-testid")).replace(/[-_]+/g, " ") || "(sin nombre)";
+  };
+
+  // --- Listas: tablas y grupos que se repiten --------------------------------
+  const elements: Element[] = [];
+  const lists: RawScan["lists"] = [];
+  const rowOf = new Map<Element, { id: number; text: string }>();
+  let rowId = 0;
+  const secret = (el: Element) => (el as HTMLInputElement).type === "password";
+  const inputValue = (el: Element): string => {
+    if (kinds.get(el) === "check" || kinds.get(el) === "radio") return (el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true" ? "[x]" : "[ ]";
+    if (secret(el)) return "";
+    if (tag(el) === "select") return Array.from((el as HTMLSelectElement).selectedOptions).map((o) => clean(o.textContent)).join(", ");
+    return clean((el as HTMLInputElement).value ?? el.textContent);
+  };
+  const cellText = (el: Element): string => {
+    const inputs = all.filter((e) => isInput(e) && visible(e) && el.contains(e)).map(inputValue).filter(Boolean);
+    return clean([ownText(el, (e) => isInput(e) || kinds.get(e) === "button"), ...inputs].join(" "), 200);
+  };
+  const addRows = (columns: string[], rows: Array<{ el: Element; cells: string[] }>) => {
+    const kept = rows.filter((r) => r.cells.some(Boolean));
+    if (kept.length === 0) return;
+    lists.push({
+      columns,
+      rows: kept.map((r) => {
+        const id = (rowId += 1);
+        rowOf.set(r.el, { id, text: clean(r.cells.filter(Boolean).join(" | "), 200) });
+        return { id, cells: r.cells };
+      }),
+    });
+  };
+  const inList = new Set<Element>();
+  const isTable = (el: Element) => tag(el) === "table" || ["table", "grid", "treegrid"].includes(role(el));
+  const readTable = (table: Element) => {
+    const rows = all.filter((e) => (tag(e) === "tr" || role(e) === "row") && up(e, isTable) === table && visible(e));
+    const cellsOf = (r: Element) => all.filter((e) => (["td", "th"].includes(tag(e)) || /cell|header/.test(role(e))) && up(e, (x) => x === r || rows.includes(x)) === r && e !== r);
+    const isHead = (r: Element) => cellsOf(r).length > 0 && cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader");
+    const head = rows.find(isHead);
+    // Una tabla usada para acomodar la página, sin datos repetidos, no es una lista.
+    addRows(head ? cellsOf(head).map((c) => ownText(c, () => false)) : [], rows.filter((r) => !isHead(r)).map((el) => ({ el, cells: cellsOf(el).map(cellText) })));
+  };
+  const shape = (el: Element) => `${tag(el)}.${el.getAttribute("class") ?? ""}`;
+  const blocks = (el: Element): string[] => {
+    if (kinds.get(el) === "button") return [];
+    const parts = kids(el).filter(visible);
+    const flat = parts.length === 0 || parts.every((k) => getComputedStyle(k).display.startsWith("inline")) || isControl(el);
+    if (flat) return [cellText(el)].filter(Boolean);
+    const loose = clean(Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" "));
+    return [loose, ...parts.flatMap(blocks)].filter(Boolean);
+  };
+  const isForm = (el: Element) => all.some((e) => el.contains(e) && ["field", "select", "file"].includes(kinds.get(e) ?? "") && visible(e));
+  const seek = (el: Element) => {
+    if (!visible(el) && kids(el).every((k) => !visible(k))) return;
+    if (tag(el) === "nav" || tag(el) === "header" || tag(el) === "footer" || isControl(el)) return;
+    if (isTable(el)) {
+      inList.add(el);
+      return readTable(el);
+    }
+    const parts = kids(el).filter(visible);
+    const groups = new Map<string, Element[]>();
+    for (const k of parts) groups.set(shape(k), [...(groups.get(shape(k)) ?? []), k]);
+    for (const group of groups.values()) {
+      const first = group[0] as Element;
+      const always = tag(first) === "li" || tag(first) === "article" || role(first) === "listitem";
+      if (tag(first) === "option" || tag(first) === "label" || (group.length < 2 && !always)) continue;
+      const rich = group.every((g) => blocks(g).length >= 2 || holdsControl(g));
+      if (!(always || rich) || group.some(isForm)) continue;
+      for (const g of group) inList.add(g);
+      addRows([], group.map((g) => ({ el: g, cells: blocks(g) })));
+    }
+    for (const k of parts) if (!inList.has(k)) seek(k);
+  };
+  seek(document.body);
+
+  // --- Qué se puede usar: lo que no está tapado --------------------------------
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const topAt = (x: number, y: number): Element | null => {
+    let el = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  };
+  // Un fondo que cubre toda la ventana y queda arriba de lo demás.
+  const covers = (e: Element) => {
+    const b = e.getBoundingClientRect();
+    return getComputedStyle(e).position === "fixed" && b.width >= vw * 0.95 && b.height >= vh * 0.95;
+  };
+  const corner = topAt(3, 3);
+  const modal = document.querySelector("dialog:modal");
+  const backdrop = modal ?? (corner && up(corner, covers));
+  const usable = (el: Element): boolean => {
+    const boxes = [el, ...labelsOf(el)].filter(visible);
+    if (boxes.length === 0) return false;
+    if (modal && !modal.contains(el)) return false;
+    return boxes.some((b) => {
+      const r = b.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || backdrop.contains(b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
+      const top = topAt(x, y);
+      return !top || b.contains(top) || top.contains(b) || el.contains(top) || labelsOf(el).some((l) => l.contains(top));
+    });
+  };
+
+  const placeOf = (el: Element): string | undefined => {
+    const box = up(parentOf(el) ?? el, (e) => tag(e) === "fieldset" || ["radiogroup", "group", "region", "tabpanel"].includes(role(e)));
+    if (!box) return undefined;
+    const legend = kids(box).find((k) => tag(k) === "legend");
+    return clean(box.getAttribute("aria-label") || legend?.textContent, 60) || undefined;
+  };
+  const controls: RawControl[] = [];
+  let hidden = 0;
+  for (const el of all) {
+    const kind = kinds.get(el);
+    if (!kind) continue;
+    if (!usable(el)) {
+      if (visible(el)) hidden += 1;
+      continue;
+    }
+    const item = up(el, (e) => rowOf.has(e));
+    const row = item ? rowOf.get(item) : undefined;
+    const place = placeOf(el);
+    const input = el as HTMLInputElement;
+    const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-test") ?? el.getAttribute("data-cy") ?? undefined;
+    const control: RawControl = { elementIndex: elements.push(el) - 1, kind, name: nameOf(el, kind) };
+    if (row) Object.assign(control, { row: row.text, rowId: row.id });
+    if (place) control.place = place;
+    if (testId) control.testId = testId;
+    if (kind === "field") {
+      control.value = clean(input.value ?? el.textContent, 2000);
+      if (secret(el)) control.secret = true;
+      if (["email", "number", "date", "time", "datetime-local", "month", "week", "url", "tel", "color", "range"].includes(input.type)) control.format = input.type;
+    }
+    if (kind === "select") {
+      const options = Array.from((el as HTMLSelectElement).options);
+      control.value = inputValue(el);
+      control.options = options.slice(0, 80).map((o) => clean(o.textContent, 80));
+    }
+    if (kind === "check" || kind === "radio") control.checked = inputValue(el) === "[x]";
+    if (input.disabled || el.getAttribute("aria-disabled") === "true") control.disabled = true;
+    controls.push(control);
+  }
+
+  // --- Texto suelto ------------------------------------------------------------
+  const headings = all.filter((e) => /^h[1-4]$/.test(tag(e)) && visible(e) && !up(e, (x) => rowOf.has(x))).map((e) => clean(e.textContent, 120)).filter(Boolean);
+  const text: string[] = [];
+  const isLabel = (e: Element) => tag(e) === "label" && holdsControlOrTarget(e);
+  const holdsControlOrTarget = (e: Element) => Boolean((e as HTMLLabelElement).control) || holdsControl(e);
+  const skipText = (e: Element) => isControl(e) || inList.has(e) || isLabel(e) || /^h[1-4]$|^legend$/.test(tag(e));
+  const gather = (el: Element) => {
+    if (skipText(el) || !visible(el)) return;
+    const parts = kids(el).filter((k) => !skipText(k));
+    const block = parts.every((k) => getComputedStyle(k).display.startsWith("inline"));
+    if (block) {
+      const line = ownText(el, skipText);
+      if (line && !text.includes(line)) text.push(line);
+      return;
+    }
+    const loose = clean(Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" "), 300);
+    if (loose) text.push(loose);
+    parts.forEach(gather);
+  };
+  gather(document.body);
+
+  return { scan: { headings, controls, lists, text: text.slice(0, 80), covered: Boolean(backdrop) && hidden > 0 }, elements };
+}
