@@ -1,0 +1,271 @@
+import type { BrowserContext, Page } from "playwright";
+import { nextPageControl, screenKey, type StepResult } from "./act.js";
+import { NetworkWatch, settle } from "./network.js";
+import { plain, readScreen, type DataList, type Screen } from "./screen.js";
+
+/** Los datos de una dirección, leídos en una pestaña aparte y recién cargada. */
+export type View = {
+  key: string;
+  url: string;
+  lists: Array<Pick<DataList, "columns"> & { rows: string[][] }>;
+  fields: Array<{ name: string; value: string }>;
+  text: string[];
+  /** Quedaron páginas de la lista sin leer. */
+  partial: boolean;
+};
+
+export type Change =
+  | { kind: "added" | "removed"; view: string; columns: string[]; row: string[] }
+  | { kind: "modified"; view: string; columns: string[]; from: string[]; to: string[] }
+  | { kind: "field"; view: string; name: string; from: string; to: string }
+  | { kind: "text"; view: string; from: string[]; to: string[] };
+
+/** Un valor que Ghostly escribió y la app aceptó. `delivered`: consta en el pedido que salió. */
+export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean };
+export type ValueCheck = SentValue & {
+  /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
+  result: "found" | "different" | "not-shown" | "replaced";
+  seen?: string;
+};
+
+/** Lo que la IA dijo, antes de actuar, que se tendría que ver al final. */
+export type Expectation = { kind: "added" | "removed" | "modified" | "present" | "absent"; values: string[] };
+/** `partial`: el cambio está, pero la app no muestra alguno de los valores con esas palabras. */
+export type ExpectationCheck = Expectation & { result: "met" | "partial" | "unmet"; unseen: string[] };
+
+export function viewKey(url: string): string {
+  const u = new URL(url);
+  return u.pathname + (/^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, "") : "");
+}
+
+const MAX_PAGES = 15;
+
+/** Lee una dirección en una pestaña nueva: es una recarga real, sin tocar la pestaña donde se trabaja. */
+export async function readView(context: BrowserContext, url: string, baseUrl: string): Promise<View | undefined> {
+  const page: Page | undefined = await context.newPage().catch(() => undefined);
+  if (!page) return undefined;
+  try {
+    const watch = new NetworkWatch(page, baseUrl);
+    page.on("dialog", (d) => void d.dismiss().catch(() => undefined));
+    const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+    if (response && response.status() >= 400) return undefined;
+    await settle(page, watch);
+    // Si terminó en otra dirección (por ejemplo, el login), esos datos no son de esta pantalla.
+    if (viewKey(page.url()) !== viewKey(url)) return undefined;
+    // Desde acá esta pestaña solo pasa de página: no puede enviar nada que la carga no haya enviado ya.
+    const loaded = new Set(watch.sent.map((s) => `${s.method} ${new URL(s.url).pathname}`));
+    await page.route("**/*", (route) => {
+      const req = route.request();
+      const safe = ["GET", "HEAD", "OPTIONS"].includes(req.method()) || loaded.has(`${req.method()} ${new URL(req.url()).pathname}`);
+      return safe ? route.continue() : route.abort();
+    });
+    const { screen: first } = await readScreen(page);
+    const lists = first.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) }));
+    const visited = new Set(["1"]);
+    let partial = false;
+    for (let i = 1; ; i += 1) {
+      const { screen, elementOf } = await readScreen(page);
+      const next = nextPageControl(screen, visited);
+      if (!next) break;
+      if (i >= MAX_PAGES) {
+        partial = true;
+        break;
+      }
+      visited.add(next.name);
+      await (await elementOf(next)).click({ timeout: 3_000 }).catch(() => undefined);
+      await settle(page, watch);
+      const { screen: turned } = await readScreen(page);
+      if (screenKey(turned) === screenKey(screen)) break;
+      addPage(lists, screen, turned);
+    }
+    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, partial };
+  } catch {
+    return undefined;
+  } finally {
+    await page.close().catch(() => undefined);
+  }
+}
+
+/** La misma lectura a partir de una pantalla ya abierta. */
+export const viewFromScreen = (s: Screen, partial: boolean): View => ({
+  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, partial,
+});
+
+const listId = (l: { columns: string[] }, i: number) => (l.columns.length > 0 ? l.columns.join("|") : `#${i}`);
+function addPage(lists: View["lists"], before: Screen, after: Screen): void {
+  after.lists.forEach((l, i) => {
+    const same = before.lists.find((b, j) => listId(b, j) === listId(l, i));
+    // Una lista que no cambió al pasar de página no es la paginada.
+    if (same && JSON.stringify(same.rows.map((r) => r.cells)) === JSON.stringify(l.rows.map((r) => r.cells))) return;
+    const target = lists.find((x, j) => listId(x, j) === listId(l, i));
+    if (target) target.rows.push(...l.rows.map((r) => r.cells));
+  });
+}
+function fieldsOf(screen: Screen): View["fields"] {
+  return screen.controls.filter((c) => c.rowId === undefined && !c.secret && (c.value !== undefined || c.checked !== undefined))
+    .map((c) => ({ name: c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : c.checked ? "marcado" : "sin marcar" }));
+}
+
+const rowText = (row: string[]) => row.filter(Boolean).join(" | ");
+const alike = (a: string[], b: string[]) => a.filter((v, i) => v && v === b[i]).length;
+const first = (row: string[]) => row.find(Boolean);
+
+/** Todo lo que cambió entre las dos lecturas, lo haya pedido alguien o no. */
+export function diffViews(before: View, after: View): Change[] {
+  const out: Change[] = [];
+  const view = after.key;
+  const ids = new Set([...before.lists.map(listId), ...after.lists.map(listId)]);
+  for (const id of ids) {
+    const a = before.lists.find((l, i) => listId(l, i) === id);
+    const b = after.lists.find((l, i) => listId(l, i) === id);
+    const columns = (b ?? a)?.columns ?? [];
+    const removed = [...(a?.rows ?? [])];
+    const added: string[][] = [];
+    for (const row of b?.rows ?? []) {
+      const at = removed.findIndex((r) => rowText(r) === rowText(row));
+      if (at >= 0) removed.splice(at, 1);
+      else added.push(row);
+    }
+    // Una fila que se fue y otra parecida que llegó son la misma, modificada.
+    for (const to of added) {
+      const best = removed.map((from, i) => ({ i, from, score: alike(from, to) + (first(from) === first(to) ? 100 : 0) })).sort((x, y) => y.score - x.score)[0];
+      if (best && best.score * 2 >= to.filter(Boolean).length) {
+        removed.splice(best.i, 1);
+        out.push({ kind: "modified", view, columns, from: best.from, to });
+      } else out.push({ kind: "added", view, columns, row: to });
+    }
+    for (const row of removed) out.push({ kind: "removed", view, columns, row });
+  }
+  for (const f of after.fields) {
+    const old = before.fields.find((x) => x.name === f.name);
+    if (old && old.value !== f.value) out.push({ kind: "field", view, name: f.name, from: old.value, to: f.value });
+  }
+  const from = before.text.filter((t) => !after.text.includes(t));
+  const to = after.text.filter((t) => !before.text.includes(t));
+  if (from.length + to.length > 0) out.push({ kind: "text", view, from, to });
+  return out;
+}
+
+const labelled = (columns: string[], row: string[]) => row.map((v, i) => (v ? (columns[i] ? `${columns[i]}: ${v}` : v) : "")).filter(Boolean).join(" | ");
+export function describeChange(c: Change): string {
+  if (c.kind === "modified") return `[${c.view}] Se modificó "${c.from.find(Boolean) ?? ""}": ${c.to.map((v, i) => (v === c.from[i] ? "" : `${c.columns[i] || `dato ${i + 1}`}: "${c.from[i] ?? ""}" → "${v}"`)).filter(Boolean).join("; ")}`;
+  if (c.kind === "field") return `[${c.view}] Cambió el campo "${c.name}": "${c.from}" → "${c.to}"`;
+  if (c.kind === "text") return `[${c.view}] Texto: ${[...c.from.map((t) => `ya no dice "${t}"`), ...c.to.map((t) => `ahora dice "${t}"`)].join("; ")}`;
+  return `[${c.view}] Se ${c.kind === "added" ? "agregó" : "quitó"}: ${labelled(c.columns, c.row)}`;
+}
+
+/** Los números que se leen en un texto, en formato 1,234.50 o 1.234,50. */
+function numbersIn(text: string): number[] {
+  return (text.match(/\d[\d.,]*/g) ?? []).flatMap((raw) => {
+    const t = raw.replace(/[.,]+$/, "");
+    const last = Math.max(t.lastIndexOf("."), t.lastIndexOf(","));
+    const tail = last >= 0 ? t.length - last - 1 : 0;
+    const whole = Number(t.replace(/[.,]/g, ""));
+    if (last < 0) return [whole];
+    const decimal = Number(`${t.slice(0, last).replace(/[.,]/g, "")}.${t.slice(last + 1)}`);
+    // "1.500" puede ser mil quinientos o uno y medio: valen las dos lecturas.
+    return tail === 3 ? [whole, decimal] : [decimal];
+  });
+}
+const isNumber = (v: string) => /^-?\d+(?:[.,]\d+)?$/.test(v.trim());
+/** El valor aparece en ese texto, aunque la app le haya dado otro formato. */
+export function shows(text: string, value: string): boolean {
+  if (isNumber(value)) return numbersIn(text).includes(Number(value.trim().replace("-", "").replace(",", ".")));
+  const date = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (date) {
+    const [, y, m, d] = date.map(Number);
+    const parts = (text.match(/\d+/g) ?? []).map(Number);
+    if (text.includes(value) || [y, m, d].every((n) => parts.includes(n as number) || (n === y && parts.includes((y as number) % 100)))) return true;
+  }
+  return ` ${plain(text)} `.includes(` ${plain(value)} `);
+}
+
+const decode = (body: string): string => {
+  try {
+    return decodeURIComponent(body.replace(/\+/g, " "));
+  } catch {
+    return body;
+  }
+};
+
+/** Lo que Ghostly completó y la app aceptó, agrupado por envío. Un formulario con contraseña es un acceso, no un dato. */
+export function sentValues(results: StepResult[]): SentValue[] {
+  const out: SentValue[] = [];
+  let open: Array<SentValue & { option: boolean }> = [];
+  let group = 0;
+  for (const r of results) {
+    const { step, control } = r;
+    if (r.before.controls.some((c) => c.secret)) {
+      open = [];
+      continue;
+    }
+    if (control && r.status === "done") {
+      const entry = (value: string, previous: string) => {
+        open = open.filter((o) => o.field !== control.name);
+        open.push({ field: control.name, value, previous, group, delivered: false, option: step.do !== "fill" });
+      };
+      // Un campo que cambia la lista mientras se escribe es un buscador, no un dato.
+      const filters = step.do === "fill" && JSON.stringify(r.before.lists) !== JSON.stringify(r.after.lists);
+      if (filters) continue;
+      if (step.do === "fill" || step.do === "choose") entry(step.value, control.value ?? "");
+      else if (control.kind === "radio") entry(control.name, control.checked ? control.name : "");
+    }
+    const accepted = r.sent.filter((s) => s.status !== undefined && s.status < 400);
+    if (accepted.length > 0) {
+      const bodies = accepted.map((s) => s.body ?? "").flatMap((b) => [b, decode(b)]).map(plain).join(" ");
+      // Una lista envía el código de la opción, no su texto.
+      for (const o of open) if (o.value.trim() !== "") out.push({ ...o, delivered: o.option || bodies.includes(plain(o.value)) });
+      open = [];
+      group += 1;
+    } else if (r.before.url !== r.after.url) open = [];
+  }
+  return out;
+}
+
+/** Cada dato visible de una lectura, por separado. */
+export const viewTexts = (v: View): string[] => [...v.lists.flatMap((l) => l.rows.map(rowText)), ...v.fields.map((f) => f.value), ...v.text];
+
+const columnFor = (columns: string[], field: string): number => {
+  const f = plain(field);
+  return columns.findIndex((c) => plain(c) !== "" && (` ${f} `.includes(` ${plain(c)} `) || ` ${plain(c)} `.includes(` ${f} `)));
+};
+
+/** Cada valor enviado tiene que verse en los datos que cambiaron. */
+export function checkValues(sent: SentValue[], changes: Change[], after: View[]): ValueCheck[] {
+  const rows = changes.flatMap((c) => (c.kind === "added" ? [{ columns: c.columns, cells: c.row }] : c.kind === "modified" ? [{ columns: c.columns, cells: c.to }] : []));
+  const fields = changes.flatMap((c) => (c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
+  return sent.map((s): ValueCheck => {
+    const mates = sent.filter((o) => o.group === s.group);
+    // La fila de este envío es la que muestra más de sus valores.
+    const row = rows.map((r) => ({ r, score: mates.filter((m) => shows(rowText(r.cells), m.value)).length })).sort((a, b) => b.score - a.score)[0];
+    const home = row && row.score > 0 ? row.r : undefined;
+    if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
+    const same = plain(s.value) === plain(s.previous);
+    if (same && after.some((v) => viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };
+    const at = home ? columnFor(home.columns, s.field) : -1;
+    const seen = home && at >= 0 ? { seen: home.cells[at] ?? "" } : {};
+    if (sent.some((o) => o.group > s.group)) return { ...s, result: "replaced", ...seen };
+    if (home && at >= 0) return { ...s, result: "different", ...seen };
+    return { ...s, result: "not-shown" };
+  });
+}
+
+/** Lo esperado contra lo que hay. */
+export function checkExpectation(e: Expectation, changes: Change[], after: View[], screen: Screen): ExpectationCheck {
+  if (e.kind === "present" || e.kind === "absent") {
+    const texts = [
+      ...after.flatMap((v) => [...v.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r))), ...v.text, v.fields.map((f) => `${f.name}: ${f.value}`).join(" | ")]),
+      ...screen.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r.cells))), ...screen.text, ...screen.headings,
+    ];
+    const seen = texts.some((t) => e.values.every((v) => shows(t, v)));
+    return { ...e, result: seen === (e.kind === "present") ? "met" : "unmet", unseen: [] };
+  }
+  const texts = changes.flatMap((c) => {
+    if (c.kind === "text") return e.kind === "removed" ? c.from : c.to;
+    if (c.kind === "field") return e.kind === "modified" ? [`${c.name}: ${c.to}`] : [];
+    if (c.kind === "modified") return e.kind === "modified" ? [labelled(c.columns, c.to)] : [];
+    return c.kind === e.kind || (e.kind === "modified" && c.kind === "added") ? [labelled(c.columns, c.row)] : [];
+  });
+  const best = texts.map((t) => e.values.filter((v) => !shows(t, v))).sort((a, b) => a.length - b.length)[0] ?? e.values;
+  return { ...e, result: best.length === 0 ? "met" : best.length < e.values.length ? "partial" : "unmet", unseen: best };
+}
