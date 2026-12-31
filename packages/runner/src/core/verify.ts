@@ -83,6 +83,8 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
     return undefined;
   } finally {
     await page.close().catch(() => undefined);
+    // Esta pestaña es interna: su grabación no le sirve a nadie.
+    await page.video()?.delete().catch(() => undefined);
   }
 }
 

@@ -1,0 +1,102 @@
+import { Hono } from "hono";
+import { beforeEach, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  config: {
+    artifactsDir: "/media",
+    assistCore: "v2" as "v2" | "v3",
+    assist: { enabled: true, llmTimeoutMs: 1000, maxGoalChars: 2000 },
+    assistV2: { enabled: true, chunkSize: 3, maxLoopMs: 1000, maxHorizons: 1, stepsPerHorizon: 1, memoryMode: "runtime" },
+  },
+  runCoreFlow: vi.fn(),
+  runAssistedFlow: vi.fn(),
+  captureRecon: vi.fn(),
+  finalizeRun: vi.fn(async () => undefined),
+  upsertAssistMemory: vi.fn(async () => undefined),
+}));
+const result = { ok: true, verdict: "success", steps: [], durationMs: 1, startedAt: "", finishedAt: "", assistEvents: [] };
+
+vi.mock("../config.js", () => ({ loadConfig: () => mocks.config }));
+vi.mock("../middleware/auth.js", () => ({
+  authMiddleware: async (c: { set: (k: string, v: unknown) => void }, next: () => Promise<void>) => {
+    c.set("user", { id: "u1" });
+    await next();
+  },
+}));
+vi.mock("../store/projects.js", () => ({ projectExistsForUser: async () => true }));
+vi.mock("../store/runs.js", () => ({
+  appendRunEvent: async () => undefined,
+  createRunningRun: async () => undefined,
+  finalizeRun: mocks.finalizeRun,
+  getAssistMemory: async () => null,
+  getAllRuns: async () => [],
+  getRun: async () => null,
+  invalidateAssistMemory: async () => undefined,
+  upsertAssistMemory: mocks.upsertAssistMemory,
+}));
+vi.mock("@ghostly-io/runner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ghostly-io/runner")>()),
+  runCoreFlow: mocks.runCoreFlow,
+  runAssistedFlow: mocks.runAssistedFlow,
+  captureRecon: mocks.captureRecon,
+}));
+
+const { runRouter } = await import("./run.js");
+const { planRouter } = await import("./plan.js");
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.runCoreFlow.mockResolvedValue(result);
+  mocks.runAssistedFlow.mockResolvedValue(result);
+});
+
+async function start(assist: Record<string, unknown> = {}) {
+  const goal = "agregar un cliente";
+  const response = await new Hono().route("/v1", runRouter).request("/v1/run", {
+    method: "POST",
+    body: JSON.stringify({
+      baseUrl: "http://app.test", project: "p1", steps: [{ action: "goto", url: "/" }],
+      assisted: { goal, model: "m", generatedAt: new Date().toISOString(), promptVersion: "x" },
+      assist: { v2: true, goal, ...assist },
+    }),
+  });
+  expect(response.status).toBe(202);
+  await vi.waitFor(() => expect(mocks.finalizeRun).toHaveBeenCalled());
+}
+
+it("sin configurar nada sigue usando el motor actual", async () => {
+  mocks.config.assistCore = "v2";
+  await start();
+  expect(mocks.runAssistedFlow).toHaveBeenCalledOnce();
+  expect(mocks.runCoreFlow).not.toHaveBeenCalled();
+});
+
+it("con ASSIST_CORE=v3 usa el núcleo nuevo y no toca la memoria guardada", async () => {
+  mocks.config.assistCore = "v3";
+  await start();
+  expect(mocks.runCoreFlow.mock.calls[0]?.[0]).toMatchObject({ assist: { goal: "agregar un cliente" } });
+  expect(mocks.runAssistedFlow).not.toHaveBeenCalled();
+  expect(mocks.upsertAssistMemory).not.toHaveBeenCalled();
+});
+
+it("un plan completo ya escrito lo sigue ejecutando el motor actual", async () => {
+  mocks.config.assistCore = "v3";
+  await start({ isFullPlan: true });
+  expect(mocks.runAssistedFlow).toHaveBeenCalledOnce();
+  expect(mocks.runCoreFlow).not.toHaveBeenCalled();
+});
+
+it("con el núcleo nuevo, pedir el plan no abre la app ni consulta a la IA", async () => {
+  mocks.config.assistCore = "v3";
+  const app = new Hono<{ Variables: { user: { id: string } } }>();
+  app.use("*", async (c, next) => {
+    c.set("user", { id: "u1" });
+    await next();
+  });
+  const response = await app.route("/v1", planRouter).request("/v1/plan", {
+    method: "POST", body: JSON.stringify({ project: "p1", baseUrl: "http://app.test", goal: "g", mode: "v2" }),
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true, draft: { steps: [{ action: "snapshot" }] } });
+  expect(mocks.captureRecon).not.toHaveBeenCalled();
+});

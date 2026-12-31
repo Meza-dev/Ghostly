@@ -67,6 +67,18 @@ planRouter.post("/plan", async (c) => {
   }
 
   try {
+    if (mode === "v2" && appConfig.assistCore === "v3") {
+      // El núcleo v3 planifica durante la ejecución, mirando la pantalla real: acá no hace falta consultar a la IA.
+      return c.json(
+        {
+          ok: true,
+          mode: "v2" as const,
+          draft: { baseUrl: parsedReq.data.baseUrl, steps: [{ action: "snapshot" as const }] },
+          meta: { goal, model: getLlmDisplayModel(), generatedAt: new Date().toISOString(), promptVersion: "assist-v3" },
+        },
+        200,
+      );
+    }
     if (mode === "v2") {
       // eslint-disable-next-line no-console
       console.log("[assist-plan v2] Recon+plan iniciado", {

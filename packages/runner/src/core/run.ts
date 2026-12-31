@@ -357,7 +357,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   const ok = verdict === "success";
   const verdictReason = redactOrTruncateText(redactSecretValues(reason)) || undefined;
   const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control));
-  emit("judge_verdict", { reason: stopReason, verdict, summary: verdictReason });
+  emit("judge_verdict", { reason: stopReason, verdict, confidence: verdict === "inconclusive" ? "low" : "high", summary: verdictReason });
   emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls });
   return {
     ok,

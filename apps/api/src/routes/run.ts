@@ -1,6 +1,7 @@
 import {
   qualifiesForMemoryPersistence,
   runAssistedFlow,
+  runCoreFlow,
   runFlow,
   safeParseRunInput,
   summarizeJudgeEventForPersistence,
@@ -19,7 +20,7 @@ import { Hono } from "hono";
 import { loadConfig } from "../config.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { redactAssistedMeta } from "../lib/redact-assist.js";
-import { createHealer, createJudge, createStrategist } from "../services/assist-orchestrator.js";
+import { createAsk, createHealer, createJudge, createStrategist } from "../services/assist-orchestrator.js";
 import { runControlRegistry } from "../services/run-control.js";
 import { runEventBus } from "../services/run-event-bus.js";
 import { projectExistsForUser } from "../store/projects.js";
@@ -446,7 +447,38 @@ runRouter.post("/run", async (c) => {
       let memoryCandidateSteps: Step[] = [];
       let replayedFromMemory = false;
       let assistedResultForMemoryGuard: AssistedRunResult | undefined;
-      if (assistV2) {
+      // Un plan completo ya escrito (isFullPlan) se respeta paso a paso: lo sigue ejecutando el motor actual.
+      const useCoreV3 = assistV2 !== undefined && appConfig.assistCore === "v3" && assistV2.isFullPlan !== true;
+      const logAssistEvent = (message: string, details?: Record<string, unknown>) => {
+        // eslint-disable-next-line no-console
+        console.log(`[assist-run v2] ${message}`, details ?? {});
+        // Los logs del pipeline vienen como "assist/<type>", los publicamos al bus.
+        const type = message.startsWith("assist/") ? message.slice("assist/".length) : message;
+        const { stepIndex, ...payload } = (details ?? {}) as Record<string, unknown>;
+        const normalizedStepIndex =
+          typeof stepIndex === "number" ? stepIndex : undefined;
+        publishAssistEvent({
+          type: type as AssistEvent["type"],
+          payload,
+          ...(normalizedStepIndex !== undefined ? { stepIndex: normalizedStepIndex } : {}),
+        });
+      };
+      if (assistV2 && useCoreV3) {
+        const ask = createAsk({ llmTimeoutMs: appConfig.assist.llmTimeoutMs, chunkSize: appConfig.assistV2.chunkSize, lang });
+        result = await runCoreFlow(
+          {
+            ...parsed.data,
+            assist: {
+              v2: true,
+              goal: assistV2.goal,
+              ...(assistV2.victory ? { victory: assistV2.victory } : {}),
+              maxLoopMs: assistV2.maxLoopMs ?? appConfig.assistV2.maxLoopMs,
+            },
+          },
+          { ask, log: logAssistEvent },
+          { signal: controller.signal },
+        );
+      } else if (assistV2) {
         const strategist = createStrategist({
           llmTimeoutMs: appConfig.assist.llmTimeoutMs,
           chunkSize: appConfig.assistV2.chunkSize,
@@ -507,20 +539,7 @@ runRouter.post("/run", async (c) => {
           strategist,
           healer,
           judge,
-          log: (message: string, details?: Record<string, unknown>) => {
-            // eslint-disable-next-line no-console
-            console.log(`[assist-run v2] ${message}`, details ?? {});
-            // Los logs del pipeline vienen como "assist/<type>", los publicamos al bus.
-            const type = message.startsWith("assist/") ? message.slice("assist/".length) : message;
-            const { stepIndex, ...payload } = (details ?? {}) as Record<string, unknown>;
-            const normalizedStepIndex =
-              typeof stepIndex === "number" ? stepIndex : undefined;
-            publishAssistEvent({
-              type: type as AssistEvent["type"],
-              payload,
-              ...(normalizedStepIndex !== undefined ? { stepIndex: normalizedStepIndex } : {}),
-            });
-          },
+          log: logAssistEvent,
         }, { signal: controller.signal });
         result = assistedResult;
         assistedResultForMemoryGuard = assistedResult;
@@ -594,7 +613,8 @@ runRouter.post("/run", async (c) => {
           : {}),
       });
 
-      if (assistV2) {
+      // El núcleo v3 todavía no guarda ni usa memoria: tampoco toca la que ya existe.
+      if (assistV2 && !useCoreV3) {
         const memMode = assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
         if (memMode !== "off") {
           // Guardia de memoria (spec §6): SOLO se persiste con doble
