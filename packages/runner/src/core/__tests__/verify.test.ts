@@ -24,7 +24,7 @@ describe("diffViews", () => {
     expect(diffViews(view([hammer, tape]), view([tape, hammer]))).toEqual([]);
   });
   it("no da por quitada la única fila que queda, aunque ya no se lea como lista", () => {
-    const after = view([], { lists: [], text: ["$14.50", "40"], headings: ["Hammer"] });
+    const after = view([], { lists: [], text: ["$14.50", "40"], names: ["Hammer"] });
     expect(diffViews(view([hammer, tape]), after).filter((c) => c.kind === "removed").map(describeChange)).toEqual(["[/products] Se quitó: Name: Tape | Price: $6.25 | Stock: 120"]);
   });
   it("reconoce cada lista aunque aparezca otra antes", () => {

@@ -10,7 +10,8 @@ export type View = {
   lists: Array<Pick<DataList, "columns"> & { rows: string[][] }>;
   fields: Array<{ name: string; value: string }>;
   text: string[];
-  headings?: string[];
+  /** Encabezados, enlaces y botones: no se comparan, pero dicen qué sigue a la vista. */
+  names?: string[];
   /** Quedaron páginas de la lista sin leer. */
   partial: boolean;
 };
@@ -81,7 +82,7 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
       if (screenKey(turned) === screenKey(screen)) break;
       addPage(lists, screen, turned);
     }
-    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, headings: first.headings, partial };
+    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, names: namesOf(first), partial };
   } catch {
     return undefined;
   } finally {
@@ -91,9 +92,10 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
   }
 }
 
+const namesOf = (s: Screen): string[] => [...s.headings, ...s.controls.map((c) => c.name)];
 /** La misma lectura a partir de una pantalla ya abierta. */
 export const viewFromScreen = (s: Screen, partial: boolean): View => ({
-  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, headings: s.headings, partial,
+  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, names: namesOf(s), partial,
 });
 
 const listId = (l: { columns: string[] }, i: number) => (l.columns.length > 0 ? l.columns.join("|") : `#${i}`);
@@ -139,8 +141,8 @@ export function diffViews(before: View, after: View): Change[] {
   const out: Change[] = [];
   const view = after.key;
   // Una lista que queda con una sola fila deja de leerse como lista: esa fila sigue ahí, suelta.
-  const loose = new Set([...after.text, ...(after.headings ?? [])].filter((t) => !before.text.includes(t)));
-  const shown = new Set([...after.text, ...(after.headings ?? []), ...after.lists.flatMap((l) => l.rows.flat())]);
+  const loose = new Set(after.text.filter((t) => !before.text.includes(t)));
+  const shown = new Set([...after.text, ...(after.names ?? []), ...after.lists.flatMap((l) => l.rows.flat())]);
   const stillThere = (row: string[]) => row.some((v) => loose.has(v)) && row.every((v) => !v || shown.has(v));
   for (const [a, b] of pairLists(before.lists, after.lists)) {
     const columns = (b ?? a)?.columns ?? [];
