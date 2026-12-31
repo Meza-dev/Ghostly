@@ -23,6 +23,10 @@ describe("diffViews", () => {
     ]);
     expect(diffViews(view([hammer, tape]), view([tape, hammer]))).toEqual([]);
   });
+  it("no da por quitada la única fila que queda, aunque ya no se lea como lista", () => {
+    const after = view([], { lists: [], text: ["$14.50", "40"], headings: ["Hammer"] });
+    expect(diffViews(view([hammer, tape]), after).filter((c) => c.kind === "removed").map(describeChange)).toEqual(["[/products] Se quitó: Name: Tape | Price: $6.25 | Stock: 120"]);
+  });
   it("reconoce cada lista aunque aparezca otra antes", () => {
     const list = (...rows: string[]) => ({ columns: [], rows: rows.map((r) => [r, "House"]) });
     const [a, b] = [list("Fix the tap", "Paint"), list("Fix the tap", "Paint", "Clean")];
@@ -136,19 +140,27 @@ describe("extras", () => {
   const pipe = ["Pipe", "$9", "1"];
   it("cuenta los registros iguales contra las veces que se enviaron", () => {
     const twice = diffViews(view([hammer]), view([hammer, pipe, pipe]));
-    expect(extras(twice, sent({ Name: "Pipe" }), [], asked).repeated).toEqual(['"Pipe" quedó 2 veces y se envió 1']);
+    expect(extras(twice, [], sent({ Name: "Pipe" }), [], asked).repeated).toEqual(['"Pipe" quedó 2 veces y se envió 1']);
     const again = [...sent({ Name: "Pipe" }), ...sent({ Name: "Pipe" }).map((s) => ({ ...s, group: 1 }))];
-    expect(extras(twice, again, [], asked).repeated).toEqual([]);
-    expect(extras(twice, [], [], asked).repeated).toEqual([]);
+    expect(extras(twice, [], again, [], asked).repeated).toEqual([]);
+    expect(extras(twice, [], [], [], asked).repeated).toEqual([]);
   });
   it("no toma como repetida la misma fila en dos listas de la pantalla", () => {
     const two = (...rows: string[][]) => view([], { lists: [{ columns: ["Name", "Price", "Stock"], rows }, { columns: ["Name", "Price", "Stock"], rows }] });
-    expect(extras(diffViews(two(hammer), two(hammer, pipe)), sent({ Name: "Pipe" }), [], asked).repeated).toEqual([]);
+    expect(extras(diffViews(two(hammer), two(hammer, pipe)), [], sent({ Name: "Pipe" }), [], asked).repeated).toEqual([]);
   });
   it("avisa la fila que se fue junto con la que se tocó, salvo que el objetivo la nombre o se haya borrado todo", () => {
-    const gone = diffViews(view([hammer, tape, pipe]), view([pipe]));
-    expect(extras(gone, [], [clicked("Tape | $6.25 | 120")], asked).alsoGone).toEqual(["Hammer"]);
-    expect(extras(gone, [], [clicked("Tape | $6.25 | 120")], () => true).alsoGone).toEqual([]);
-    expect(extras(gone, [], [clicked()], asked).alsoGone).toEqual([]);
+    const left = view([pipe]);
+    const gone = diffViews(view([hammer, tape, pipe]), left);
+    expect(extras(gone, [left], [], [clicked("Tape | $6.25 | 120")], asked).alsoGone).toEqual(["Hammer"]);
+    expect(extras(gone, [left], [], [clicked("Tape | $6.25 | 120")], () => true).alsoGone).toEqual([]);
+    expect(extras(gone, [left], [], [clicked()], asked).alsoGone).toEqual([]);
+  });
+  it("no acusa si la lista entera dejó de estar o quedó a medio leer", () => {
+    const touched = [clicked("Tape | $6.25 | 120")];
+    const none = view([], { lists: [], text: ["404 Not Found"] });
+    expect(extras(diffViews(view([hammer, tape]), none), [none], [], touched, asked).alsoGone).toEqual([]);
+    const half = view([pipe], { partial: true });
+    expect(extras(diffViews(view([hammer, tape, pipe]), half), [half], [], touched, asked).alsoGone).toEqual([]);
   });
 });

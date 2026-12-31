@@ -565,10 +565,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }
-      const more = extras(changes, sent, mine, (name) => inGoal(goal, name) || expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v))));
+      const more = extras(changes, after, sent, mine, (name) => inGoal(goal, name) || expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v))));
       for (const text of more.repeated) bad(text, true);
       // Puede ser una consecuencia normal (las subtareas de lo que se borró): no se aprueba, pero tampoco se culpa a la app.
-      if (!after.some((v) => v.partial)) for (const name of more.alsoGone) bad(`también se quitó "${name}", que el objetivo no nombra`, false);
+      for (const name of more.alsoGone) bad(`también se quitó "${name}", que el objetivo no nombra`, false);
       // Lo que sale mientras solo se espera lo mandó la app por su cuenta: renovar la sesión, avisar que sigue ahí.
       const accepted = results.some((r) => r.step.do !== "see" && !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
       if (accepted && already) {

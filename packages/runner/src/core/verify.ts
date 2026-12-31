@@ -10,6 +10,7 @@ export type View = {
   lists: Array<Pick<DataList, "columns"> & { rows: string[][] }>;
   fields: Array<{ name: string; value: string }>;
   text: string[];
+  headings?: string[];
   /** Quedaron páginas de la lista sin leer. */
   partial: boolean;
 };
@@ -80,7 +81,7 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
       if (screenKey(turned) === screenKey(screen)) break;
       addPage(lists, screen, turned);
     }
-    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, partial };
+    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, headings: first.headings, partial };
   } catch {
     return undefined;
   } finally {
@@ -92,7 +93,7 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
 
 /** La misma lectura a partir de una pantalla ya abierta. */
 export const viewFromScreen = (s: Screen, partial: boolean): View => ({
-  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, partial,
+  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, headings: s.headings, partial,
 });
 
 const listId = (l: { columns: string[] }, i: number) => (l.columns.length > 0 ? l.columns.join("|") : `#${i}`);
@@ -137,6 +138,10 @@ function pairLists(before: View["lists"], after: View["lists"]): Array<[View["li
 export function diffViews(before: View, after: View): Change[] {
   const out: Change[] = [];
   const view = after.key;
+  // Una lista que queda con una sola fila deja de leerse como lista: esa fila sigue ahí, suelta.
+  const loose = new Set([...after.text, ...(after.headings ?? [])].filter((t) => !before.text.includes(t)));
+  const shown = new Set([...after.text, ...(after.headings ?? []), ...after.lists.flatMap((l) => l.rows.flat())]);
+  const stillThere = (row: string[]) => row.some((v) => loose.has(v)) && row.every((v) => !v || shown.has(v));
   for (const [a, b] of pairLists(before.lists, after.lists)) {
     const columns = (b ?? a)?.columns ?? [];
     const removed = [...(a?.rows ?? [])];
@@ -156,7 +161,7 @@ export function diffViews(before: View, after: View): Change[] {
     };
     const renamed = added.filter((to) => !pair(to, (from) => (first(from) === first(to) ? 100 + alike(from, to) : 0)));
     for (const to of renamed) if (!pair(to, (from) => alike(from, to))) out.push({ kind: "added", view, columns, row: to });
-    for (const row of removed) out.push({ kind: "removed", view, columns, row });
+    for (const row of removed) if (!stillThere(row)) out.push({ kind: "removed", view, columns, row });
   }
   for (const f of after.fields) {
     const old = before.fields.find((x) => x.name === f.name);
@@ -180,7 +185,7 @@ export function describeChange(c: Change): string {
  * Lo que la app hizo de más y se puede contar: registros iguales que se enviaron una sola vez, y filas que se
  * fueron junto con la que se tocó. Las filas de una misma lista comparten el mismo objeto `columns`.
  */
-export function extras(changes: Change[], sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): { repeated: string[]; alsoGone: string[] } {
+export function extras(changes: Change[], after: View[], sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): { repeated: string[]; alsoGone: string[] } {
   const rows = (kind: "added" | "removed") => changes.flatMap((c) => (c.kind === kind ? [{ list: c.columns, row: c.row, text: rowText(c.row), name: first(c.row) ?? "" }] : []));
   const repeated = new Set<string>();
   const added = rows("added");
@@ -191,7 +196,9 @@ export function extras(changes: Change[], sent: SentValue[], results: StepResult
   }
   // Solo si se actuó sobre una fila: "borrar todo" también quita varias, y es lo que se pidió.
   const touched = (name: string) => name !== "" && results.some((r) => (r.step.do === "click" || r.step.do === "check") && r.control?.row !== undefined && shows(r.control.row, name));
-  const removed = rows("removed");
+  // Si la lista ya no está (la página se borró, o quedó una sola fila y no se lee como lista) no se puede saber qué se fue.
+  const still = new Set(after.flatMap((v) => (v.partial ? [] : v.lists.map((l) => l.columns))));
+  const removed = rows("removed").filter((r) => still.has(r.list));
   const alsoGone = removed.filter((r) => !touched(r.name) && !asked(r.name) && removed.some((x) => x.list === r.list && touched(x.name))).map((r) => r.name);
   return { repeated: [...repeated], alsoGone: [...new Set(alsoGone)] };
 }
