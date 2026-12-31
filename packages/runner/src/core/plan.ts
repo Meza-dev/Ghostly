@@ -14,7 +14,7 @@ Respondé SOLO este JSON:
 {"do":"check","on":5} / {"do":"uncheck","on":5}  casillas
 {"do":"click","on":6}                           botones, enlaces y opciones
 {"do":"press","key":"Enter"}                    teclado
-"on" es el número de un control de ESTA pantalla. Para un control que recién va a aparecer después de un paso anterior, y solo si conocés su texto, usá {"name":"Guardar"} o {"name":"Editar","row":"texto que identifica la fila"}. Con "row" el programa también busca la fila en las otras páginas de la lista.
+"on" es el número de un control de ESTA pantalla. Para un control que recién va a aparecer después de un paso anterior, y solo si conocés su texto, "on" lleva su nombre: {"do":"click","on":{"name":"Guardar"}} o {"do":"click","on":{"name":"Editar","row":"texto que identifica la fila"}}. Con "row" el programa también busca la fila en las otras páginas de la lista.
 
 Reglas:
 1. Incluí todos los pasos que se pueden hacer con esta pantalla, también el botón que envía o guarda. Si un paso abre otra pantalla o un formulario que todavía no ves, terminá ahí con "more": true; después vas a recibir la pantalla nueva.
@@ -42,11 +42,13 @@ const stepSchema = z.discriminatedUnion("do", [
   z.object({ do: z.enum(["choose"]), on: onSchema, value: z.coerce.string() }),
   z.object({ do: z.enum(["press"]), key: z.string().min(1) }),
 ]);
-/** Los modelos chicos a veces escriben el control directo en el paso, sin "on". */
+/** Los modelos chicos a veces escriben el control directo en el paso, sin "on", o se olvidan de la acción cuando es la obvia. */
 const tidyStep = (raw: unknown): unknown => {
-  if (!raw || typeof raw !== "object" || "on" in raw || !("name" in raw)) return raw;
+  if (!raw || typeof raw !== "object") return raw;
   const { name, row, ...rest } = raw as Record<string, unknown>;
-  return { ...rest, on: { name, row } };
+  const s: Record<string, unknown> = !("on" in raw) && name !== undefined ? { ...rest, on: { name, row } } : { ...(raw as Record<string, unknown>) };
+  if (s.do === undefined && s.on !== undefined) s.do = "value" in s ? "fill" : "click";
+  return s;
 };
 const planSchema = z.object({
   steps: z.array(z.preprocess(tidyStep, stepSchema)).default([]),
@@ -119,7 +121,7 @@ export function buildPlannerPrompt(ctx: { goal: string; screen: Screen; otherPag
     "",
     "PANTALLA ACTUAL:",
     describeScreen(ctx.screen).slice(0, 24_000),
-    ...(ctx.otherPages.length > 0 ? ["", 'FILAS EN OTRAS PÁGINAS DE LA LISTA (no hace falta pasar de página: usá {"name":"...","row":"..."}):', ...ctx.otherPages.map((r) => `- ${r}`)] : []),
+    ...(ctx.otherPages.length > 0 ? ["", 'FILAS EN OTRAS PÁGINAS DE LA LISTA (no hace falta pasar de página: usá {"do":"click","on":{"name":"...","row":"..."}}):', ...ctx.otherPages.map((r) => `- ${r}`)] : []),
   ].join("\n");
 }
 

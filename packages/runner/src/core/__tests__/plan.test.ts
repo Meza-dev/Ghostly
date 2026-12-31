@@ -19,8 +19,9 @@ describe("readPlan", () => {
     ]);
   });
   it("tolera las variantes que escriben los modelos chicos", () => {
-    expect(steps([{ do: "click", name: "Edit", row: "Ana" }, { do: "fill", on: "[2]", value: "Uno" }, { do: "fill", on: 1, value: 15 }])).toMatchObject([
+    expect(steps([{ do: "click", name: "Edit", row: "Ana" }, { do: "fill", on: "[2]", value: "Uno" }, { do: "fill", on: 1, value: 15 }, { name: "Edit", row: "Luis" }, { on: 1, value: "x" }])).toMatchObject([
       { do: "click", target: { name: "Edit", row: "Ana" } }, { do: "choose", target: { name: "Rubro" } }, { do: "fill", value: "15" },
+      { do: "click", target: { name: "Edit", row: "Luis" } }, { do: "fill", target: { name: "Email" }, value: "x" },
     ]);
   });
   it("explica lo que no puede usar en vez de descartarlo", () => {
