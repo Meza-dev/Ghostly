@@ -104,12 +104,12 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 ## Tasks
 
 - [x] T1 (S11, S12) Ampliar el examen: segunda app (`apps/stockroom.ts`, 27 tareas) y conteo de consultas. La app reservada se elige recién en T10, para no verla antes. `npm run check`: 67 tareas, 0 problemas. Ruta: directa.
-- [ ] T2 (S2) Pantalla como lista numerada, con tablas y localizadores. Ruta: directa.
-- [ ] T3 (S4) Ejecutor con resultados medidos y envíos sin duplicar. Ruta: directa.
-- [ ] T4 (S6) Datos antes y después, comprobaciones y lista de cambios. Ruta: directa.
-- [ ] T5 (S3, S5) Formato del plan, validación e instrucciones para la IA. Ruta: directa.
-- [ ] T6 (S1, S5, S7, S10) Unir todo: recorrido, topes, cierre y eventos. Ruta: directa.
-- [ ] T7 (S10) Conectarlo en la API con un interruptor, apagado por defecto. Ruta: directa.
+- [x] T2 (S2) Pantalla como lista numerada, con tablas y localizadores. Ruta: directa. Commit `9bd8f7b`.
+- [x] T3 (S4) Ejecutor con resultados medidos y envíos sin duplicar. Ruta: directa. Commit `2cd477f`.
+- [x] T4 (S6) Datos antes y después, comprobaciones y lista de cambios. Ruta: directa. Commit `7e306ee`.
+- [x] T5 (S3, S5) Formato del plan, validación e instrucciones para la IA. Ruta: directa. Commit `42a727b`.
+- [x] T6 (S1, S5, S7, S10) Unir todo: recorrido, topes, cierre y eventos. Ruta: directa. Commit `42a727b`.
+- [x] T7 (S10) Conectarlo en la API con un interruptor, apagado por defecto. Ruta: directa. Commit `4c44e69`.
 - [ ] T8 (S11) Mismo examen a los dos núcleos y corregir lo que aparezca. Ruta: directa.
 - [ ] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa.
 - [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
@@ -143,3 +143,19 @@ Las 39 aprobaciones salieron del texto de éxito, sin que decidiera el juez. Con
 - Aprobar exige acuerdo entre código e IA: ninguno de los dos aprueba solo.
 - Alternativa descartada: corregir las cinco reglas una por una. Seguirían adivinando por palabras en cada app nueva.
 - Copia de este documento en la memoria del proyecto (Engram): pendiente, no disponible en esta sesión.
+
+### L4. Primer examen del núcleo nuevo (2026-12-31)
+67 tareas × 1, mismo modelo: 0 aprobaciones falsas en 18 imposibles; 42 de 49 posibles hechas y aprobadas; mediana 4 consultas; unos 7.200 tokens y US$0,0006 por corrida.
+
+Las 7 fallas eran del código y se corrigieron:
+- Una fila con casi todos sus datos cambiados se leía como borrada y agregada: ahora también se reconoce por su primera celda.
+- La IA describía el cambio esperado con otras palabras: si el cambio está, queda "para revisar" y no cuenta en contra.
+- Tope de consultas de 8 a 12: una tarea de tres partes no entraba.
+- Un envío posterior puede cambiar a propósito un valor anterior: queda "sin comprobar".
+- Las filas de otras páginas de la lista ahora van en el pedido del plan.
+- Una consulta de fondo repetida ya no cuenta como pantalla cargando.
+- Un dato que la lista no muestra: el código abre el registro, sin permitir envíos, y lo lee.
+
+Tarea nueva `bug-s-notes-lost-create`: la app pierde la nota al crear. Se aprobó mal una vez. Regla agregada: un dato enviado que ninguna pantalla muestra impide aprobar.
+
+Interruptor: `ASSIST_CORE=v3`. Sin eso se usa el motor anterior. Los planes completos ya escritos (`isFullPlan`) los sigue ejecutando el anterior.
