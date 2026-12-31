@@ -1,15 +1,17 @@
 // One list with the tasks of every app, and one way to start, solve and read any of them.
 import { startGitea } from "./apps/gitea.js";
+import { startKanboard } from "./apps/kanboard.js";
 import { startPlayground } from "./apps/playground.js";
 import { startStockroom } from "./apps/stockroom.js";
 import { startVikunja } from "./apps/vikunja.js";
 import { giteaTasks } from "./gitea-tasks.js";
+import { kanboardTasks } from "./kanboard-tasks.js";
 import { stockroomTasks } from "./stockroom-tasks.js";
 import { vikunjaTasks } from "./vikunja-tasks.js";
 import { successText, tasks as playgroundTasks } from "./tasks.js";
 
 export type RunningApp = { base: string; close: () => Promise<unknown>; readData: () => unknown; solve: () => Promise<void>; configTouched: () => boolean };
-export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea" | "vikunja"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
+export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea" | "vikunja" | "kanboard"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
 
 export const exam: ExamTask[] = [
   ...playgroundTasks.map((t): ExamTask => ({
@@ -35,6 +37,11 @@ export const exam: ExamTask[] = [
     id: t.id, app: "vikunja", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
     achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
     start: async (healthy) => { const app = await startVikunja(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
+  })),
+  ...(process.env.EVAL_KANBOARD ? kanboardTasks : []).map((t): ExamTask => ({
+    id: t.id, app: "kanboard", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
+    achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
+    start: async (healthy) => { const app = await startKanboard(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
   })),
 ];
 

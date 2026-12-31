@@ -10,7 +10,14 @@ import { join } from "node:path";
 export type Call = [method: string, path: string, body?: unknown];
 export type Api = (...call: Call) => Promise<any>;
 /** Damages the data right after a save that the app answered as fine. */
-export type Damage = { method?: string; when: RegExp; then: (api: Api) => Promise<unknown> };
+export type Damage = {
+  /** Without it, any request that is not a read. */
+  method?: string;
+  when: RegExp;
+  /** Compare the address with its parameters. */
+  query?: boolean;
+  then: (api: Api) => Promise<unknown>;
+};
 
 /** Below the range the system gives to outgoing connections, so nobody takes it before the app starts. */
 const freePort = (): Promise<number> => new Promise((done) => {
@@ -49,7 +56,7 @@ export async function startServerApp(opts: {
   const hurt = opts.damage;
   const proxy = http.createServer((req, res) => {
     const up = http.request({ host: "127.0.0.1", port, method: req.method, path: req.url, headers: req.headers }, async (answer) => {
-      const hit = hurt && !["GET", "HEAD", "OPTIONS"].includes(req.method!) && (!hurt.method || hurt.method === req.method) && hurt.when.test(req.url!.split("?")[0]!);
+      const hit = hurt && (hurt.method ? hurt.method === req.method : !["GET", "HEAD", "OPTIONS"].includes(req.method!)) && hurt.when.test(hurt.query ? req.url! : req.url!.split("?")[0]!);
       if (hit && answer.statusCode! < 400) await hurt.then(api).catch(() => {});
       res.writeHead(answer.statusCode!, answer.headers);
       answer.pipe(res);
