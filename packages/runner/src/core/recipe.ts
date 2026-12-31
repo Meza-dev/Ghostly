@@ -69,7 +69,7 @@ const NO_ACTION = new Set(["missing", "ambiguous", "covered", "disabled"]);
 function save(goal: string, r: StepResult, touched: Set<string>): SavedStep | undefined {
   const s = r.step;
   if (s.do === "press") return s;
-  if (s.do === "open" || !r.control) return undefined;
+  if (!("target" in s) || s.do === "hover" || !r.control) return undefined;
   // "El segundo" de varios iguales depende del orden de hoy.
   if (s.target.nth !== undefined) return undefined;
   let target: Target = s.target.known ? targetOf(r.before, r.control) : s.target;

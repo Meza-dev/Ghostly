@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   runCoreFlow: vi.fn(),
   runAssistedFlow: vi.fn(),
   captureRecon: vi.fn(),
+  aiReady: vi.fn(() => true),
   finalizeRun: vi.fn(async () => undefined),
   upsertAssistMemory: vi.fn(async () => undefined),
   getCoreRecipe: vi.fn(),
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 }));
 const result = { ok: true, verdict: "success", steps: [], durationMs: 1, startedAt: "", finishedAt: "", assistEvents: [] };
 
+vi.mock("../llm/client.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../llm/client.js")>()), isLlmProviderConfigured: mocks.aiReady }));
 vi.mock("../config.js", () => ({ loadConfig: () => mocks.config }));
 vi.mock("../middleware/auth.js", () => ({
   authMiddleware: async (c: { set: (k: string, v: unknown) => void }, next: () => Promise<void>) => {
@@ -53,6 +55,7 @@ const { planRouter } = await import("./plan.js");
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.runCoreFlow.mockResolvedValue(result);
+  mocks.aiReady.mockReturnValue(true);
   mocks.getCoreRecipe.mockResolvedValue(undefined);
   mocks.runAssistedFlow.mockResolvedValue(result);
 });
@@ -86,11 +89,30 @@ it("usa el núcleo nuevo y no toca la memoria guardada", async () => {
   expect(mocks.upsertAssistMemory).not.toHaveBeenCalled();
 });
 
-it("un plan completo ya escrito lo sigue ejecutando el motor actual", async () => {
+it("un plan escrito va al núcleo nuevo con sus pasos, sin usar ni guardar corridas", async () => {
   mocks.config.assistCore = "v3";
+  mocks.runCoreFlow.mockResolvedValue({ ...result, recipe });
+  await start({ isFullPlan: true, memoryMode: "adaptive" });
+  expect(mocks.runAssistedFlow).not.toHaveBeenCalled();
+  expect(mocks.runCoreFlow.mock.calls[0]?.[0]).toMatchObject({ steps: [{ action: "goto", url: "/" }], assist: { isFullPlan: true } });
+  expect(mocks.runCoreFlow.mock.calls[0]?.[1].ask).toBeTypeOf("function");
+  expect(mocks.getCoreRecipe).not.toHaveBeenCalled();
+  expect(mocks.saveCoreRecipe).not.toHaveBeenCalled();
+});
+
+it("un plan escrito corre sin IA si se pide o si no hay ninguna configurada", async () => {
+  mocks.config.assistCore = "v3";
+  await start({ isFullPlan: true, ai: false });
+  mocks.finalizeRun.mockClear();
+  mocks.aiReady.mockReturnValue(false);
+  await start({ isFullPlan: true });
+  expect(mocks.runCoreFlow.mock.calls.map((c) => c[1].ask)).toEqual([undefined, undefined]);
+});
+
+it("con ASSIST_CORE=v2 un plan escrito vuelve al motor anterior", async () => {
+  mocks.config.assistCore = "v2";
   await start({ isFullPlan: true });
   expect(mocks.runAssistedFlow).toHaveBeenCalledOnce();
-  expect(mocks.runCoreFlow).not.toHaveBeenCalled();
 });
 
 it("con el núcleo nuevo, pedir el plan no abre la app ni consulta a la IA", async () => {

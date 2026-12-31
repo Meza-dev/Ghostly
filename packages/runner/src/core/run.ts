@@ -7,17 +7,20 @@ import { describeTypedValue, redactOrTruncateText, redactSecretValues } from "..
 import type { AssistedRunInput, AssistEvent, AssistEventType, Verdict } from "../assist/types.js";
 import type { Step } from "../schema.js";
 import type { StepOutcome } from "../run.js";
-import { Actor, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
+import { Actor, linesOf, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
 import { sameSite } from "./network.js";
-import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
+import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeStep, EXPECT_SYSTEM_PROMPT, hidesValue, PLANNER_SYSTEM_PROMPT, readExpect, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { checkExpectations, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
-  /** Única puerta a la IA. Devuelve el JSON de la respuesta, o vacío si no se entendió. */
-  ask: (role: AskRole, system: string, user: string) => Promise<Record<string, unknown>>;
+  /**
+   * Única puerta a la IA. Devuelve el JSON de la respuesta, o vacío si no se entendió.
+   * Sin ella solo se puede ejecutar un plan escrito: se siguen los pasos y se comprueban los datos.
+   */
+  ask?: (role: AskRole, system: string, user: string) => Promise<Record<string, unknown>>;
   log?: (message: string, details?: Record<string, unknown>) => void;
 };
 export type CoreOptions = { signal?: AbortSignal; maxAiCalls?: number; maxSteps?: number; /** Corrida aprobada antes con este mismo objetivo: se repite sin pedir un plan. */ recipe?: Recipe };
@@ -52,13 +55,33 @@ const hides = (step: CoreStep, screen: Screen): boolean => {
 function toStep(step: CoreStep, control?: Control, hide = control?.secret === true): Step {
   if (step.do === "press") return { action: "press", key: step.key };
   if (step.do === "open") return { action: "goto", url: step.path };
-  const selector = selectorOf(control, step.target.name);
+  if (step.do === "see") return { action: "waitForSelector", selector: step.selector };
+  if (step.do === "unsupported") return step.written;
+  const selector = step.target.selector ?? selectorOf(control, step.target.name);
   if (step.do === "fill") return { action: "fill", selector, value: hide ? "[oculto]" : describeTypedValue(step.target.name, step.value) };
   if (step.do === "choose") return { action: "selectOption", selector, value: step.value };
   return { action: step.do, selector };
 }
 
 class Stopped extends Error {}
+
+const SEE_MS = 10_000;
+/** Un paso del plan que escribió otra herramienta (submit_plan), sin cambiarle nada. */
+function fromWritten(step: Step, defaultMs: number): CoreStep {
+  const at = (selector: string) => ({ name: selector, selector });
+  switch (step.action) {
+    case "goto": return { do: "open", path: /^(https?:|\/)/i.test(step.url) ? step.url : `/${step.url}` };
+    case "press": return { do: "press", key: step.key };
+    case "fill": return { do: "fill", target: at(step.selector), value: step.value };
+    case "selectOption": return { do: "choose", target: at(step.selector), value: [step.value].flat().join(", "), ...(Array.isArray(step.value) ? { values: step.value } : {}) };
+    case "waitForSelector": return { do: "see", selector: step.selector, timeoutMs: step.timeoutMs ?? Math.min(defaultMs, SEE_MS) };
+    case "snapshot": return { do: "see", selector: "body", timeoutMs: SEE_MS };
+    case "setInputFiles": return { do: "unsupported", what: `subir archivos en ${step.selector}`, written: step };
+    default: return { do: step.action, target: at(step.selector) };
+  }
+}
+/** El texto que un selector espera leer: `text=Guardado`, `li:has-text("Guardado")`. Uno sin texto solo sirve para esperar. */
+const textIn = (selector: string): string | undefined => (/^text=["']?(.+?)["']?(?:\s*>>.*)?$/i.exec(selector) ?? /(?:has-text|text-is|:text)\(["'](.+?)["']\)/i.exec(selector))?.[1];
 
 /**
  * Ejecuta un objetivo. El código lee, actúa, espera y compara los datos; la IA
@@ -69,7 +92,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   if (!goal) throw new Error("runCoreFlow requiere input.assist.goal");
   const started = Date.now();
   const maxMs = input.assist?.maxLoopMs ?? 300_000;
-  const maxAiCalls = opts.maxAiCalls ?? DEFAULT_MAX_AI_CALLS;
+  const written = input.assist?.isFullPlan ? input.steps.map((s) => fromWritten(s, input.defaultTimeoutMs)) : undefined;
+  if (!deps.ask && !written) throw new Error("runCoreFlow necesita la IA, salvo con un plan escrito");
+  const maxAiCalls = deps.ask ? opts.maxAiCalls ?? DEFAULT_MAX_AI_CALLS : 0;
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
   const events: AssistEvent[] = [];
   const outcomes: StepOutcome[] = [];
@@ -85,6 +110,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   };
   const ask = (role: AskRole, system: string, user: string) => {
     checkpoint();
+    if (!deps.ask) throw new Stopped("ai-calls-exhausted");
     aiCalls[role] += 1;
     return deps.ask(role, system, user);
   };
@@ -161,7 +187,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const offered = { ...screen, controls: screen.controls.filter((c) => !spent.has(plain(c.name)) && !tired?.has(plain(c.name))) };
       const tried = [...trips.values()].filter((t) => t.page === viewKey(screen.url)).map((t) => `${t.how} (llevó a ${t.to})`);
       if (tried.length > 0) why = `${why} Desde esta pantalla ya probaste: ${tried.join("; ")}. Si no sirvió, probá otro camino.`;
-      let note = why;
+      let note = why + guide;
       const here = new Set(screen.lists.flatMap((l) => l.rows.map((r) => r.cells.join("|"))));
       const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
       const known = paged ? await latest() : undefined;
@@ -173,7 +199,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const read = readPlan(raw, screen);
         const again = "plan" in read ? read.plan.steps.find((s) => "target" in s && spent.has(plain(s.target.name))) : undefined;
         if ("plan" in read && !again) return read.plan;
-        note = `${why} Tu respuesta anterior no se pudo usar: ${"error" in read ? read.error : `${again ? describeStep(again, true) : ""} ya se probó y no avanza`}.`;
+        note = `${why}${guide} Tu respuesta anterior no se pudo usar: ${"error" in read ? read.error : `${again ? describeStep(again, true) : ""} ya se probó y no avanza`}.`;
       }
       throw new Stopped("plan-unusable");
     };
@@ -225,9 +251,47 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return undefined;
     };
 
+    /** Lo que el plan escrito esperaba ver y no apareció. */
+    const unmet: string[] = [];
+    /** Pasos del plan escrito que ya no se pudieron hacer. */
+    const broken: string[] = [];
+    let followed = false;
+    /** Lo que faltaba del plan escrito. Va solo a la IA: puede traer datos que los eventos no muestran. */
+    let guide = "";
+    /** Sigue el plan escrito tal como está. Devuelve por qué hay que seguir de otra forma, o nada si se hizo entero. */
+    const follow = async (steps: CoreStep[]): Promise<string | undefined> => {
+      emit("plan_chunk", { steps: steps.map((s) => ({ ...toStep(s, undefined, hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: false, reason: "Plan escrito: se siguen sus pasos." });
+      for (const [i, step] of steps.entries()) {
+        const next = steps[i + 1];
+        if (next?.do === "see") actor.watchFor(next.selector, next.timeoutMs);
+        const result = await execute(step);
+        if (result.status === "done") continue;
+        if (result.status === "app-error") throw new Stopped("app-error");
+        if (step.do === "see") {
+          unmet.push(step.selector);
+          continue;
+        }
+        // Un clic que no cambia nada (una pestaña ya abierta) no impide seguir con lo que está escrito.
+        if (result.status === "no-effect" && step.do === "click" && next) continue;
+        if (result.status === "rejected") refused.add(attemptOf(result));
+        broken.push(`paso ${i + 1}, ${describeStep(result.step, hidesValue(result))}: ${result.detail}`);
+        const rest = steps.slice(i).map((s) => describeStep(s, "value" in s && describeTypedValue(s.target.name, s.value) !== s.value));
+        guide = ` Había un plan escrito y desde ahí faltaba: ${rest.join("; ")}. Hacé lo que falte de eso con los controles de esta pantalla, sin agregar nada que el objetivo no pida.`;
+        return explain(result);
+      }
+      return undefined;
+    };
+
     /** Planea y ejecuta hasta terminar o trabarse. Devuelve cómo terminó. */
     const work = async (firstReason: string): Promise<string> => {
       let why = firstReason;
+      if (written && !followed) {
+        followed = true;
+        const trouble = await follow(written);
+        if (!trouble) return "Se hicieron todos los pasos del plan escrito.";
+        if (!deps.ask) return `El plan escrito no se pudo terminar: ${broken.join("; ")}.`;
+        why = trouble;
+      }
       if (opts.recipe && !replay) {
         replay = "partial";
         // El objetivo es el mismo: lo que tiene que verse al final también, aunque haya que planear una parte.
@@ -386,6 +450,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return { found, placed };
     };
 
+    /** Qué datos tienen que cambiar según el objetivo. Se pregunta mientras se siguen los pasos escritos, para no sumar espera. */
+    const wantedChanges = written && deps.ask
+      ? ask("planner", EXPECT_SYSTEM_PROMPT, buildExpectPrompt(goal, written, screen)).then((raw) => ({ list: readExpect(raw) }), (error: unknown) => ({ error }))
+      : undefined;
+
     type Facts = { unseen: string[]; changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
     /** Lo que ya se había hecho y no quedó, según la revisión anterior: si hay que repetirlo, la falla no se tapa. */
     let lost: string[] = [];
@@ -394,6 +463,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       r.status === "done" && r.control?.kind !== "link" && ("value" in r.step ? plain(r.step.value ?? "") === plain(value) : "target" in r.step && r.step.target !== undefined && plain(r.step.target.name) === plain(value));
     const acceptedAfter = (at: number) => results.slice(at).some((r) => r.sent.some((s) => s.status !== undefined && s.status < 400));
     const verify = async (): Promise<Facts> => {
+      const wanted = await wantedChanges;
+      if (wanted && "error" in wanted) throw wanted.error;
+      if (wanted && expect.length === 0) expect = wanted.list;
       const pairs = await Promise.all(Array.from(before, async ([key, b]) => ({ key, from: await b.view, to: await readView(ctx, b.url, input.baseUrl) })));
       for (const p of pairs) {
         if (p.to || !p.from) continue;
@@ -423,6 +495,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       for (const value of lost) {
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
         if (again) bad(`se puso "${value}", la app aceptó el envío y no quedó; hubo que ponerlo otra vez`, "value" in again.step);
+      }
+      for (const selector of unmet) {
+        const text = textIn(selector);
+        const read = [...results.flatMap((r) => r.appeared), ...linesOf(screen)];
+        if (text && read.some((t) => t.toLowerCase().includes(text.toLowerCase()))) checks.push(`BIEN: se vio "${text}"`);
+        else if (text) bad(`el plan esperaba ver "${text}" y no apareció`, false);
+        else checks.push(`REVISAR: el plan esperaba ver ${selector} y no apareció`);
       }
       const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
@@ -508,9 +587,21 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         break;
       }
       const facts = await verify();
+      if (!deps.ask) {
+        const problems = [...broken, ...facts.problems.map((p) => p.text)];
+        const byApp = facts.problems.some((p) => p.app);
+        verdict = problems.length === 0 ? "success" : byApp ? "fail-app-bug" : "inconclusive";
+        stopReason = limit ?? "checked";
+        reason = problems.length === 0
+          ? "Se hicieron todos los pasos escritos y los datos enviados quedaron guardados. Sin IA no se revisa si cambió algo que el objetivo no pedía."
+          : `${stopped} Comprobación: ${problems.join("; ")}.`;
+        break;
+      }
       const final = await review(facts, stopped);
       const problems = facts.problems.map((p) => p.text).join("; ");
-      if (final?.verdict === "missing" && round === 0 && !limit && !blocked && callsLeft() > 1) {
+      // Un plan que se siguió entero no se completa con pasos que nadie escribió: se informa qué le falta.
+      const asWritten = written !== undefined && broken.length === 0;
+      if (final?.verdict === "missing" && !asWritten && round === 0 && !limit && !blocked && callsLeft() > 1) {
         why = `La revisión final dice que falta: ${final.reason || final.summary}. Hacé solo lo que falta, sin repetir lo que ya quedó hecho.`;
         lost = [...new Set(facts.unseen)].filter((v) => results.some((r, i) => !lookSteps.has(r) && entered(r, v) && acceptedAfter(i)));
         retryFrom = results.length;
@@ -520,13 +611,15 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       stopReason = limit ?? "reviewed";
       reason = final ? [final.summary, final.reason].filter(Boolean).join(" ") : "La revisión final no devolvió una respuesta válida.";
       if (problems) reason += ` Comprobación: ${problems}.`;
+      if (broken.length > 0) reason += ` Del plan escrito ya no se pudo hacer: ${broken.join("; ")}. Desde ahí la IA siguió por su cuenta.`;
       const byAi: Record<Review["verdict"], Verdict> = {
         ok: "success", missing: "fail-agent-lost", "app-failed": "fail-app-bug", "agent-failed": "fail-agent-lost", "goal-impossible": "fail-test-broken", unsure: "inconclusive",
       };
+      if (asWritten) byAi.missing = byAi["agent-failed"] = "fail-test-broken";
       verdict = final ? byAi[final.verdict] : "inconclusive";
       // Aprobar exige que el código y la IA coincidan.
       if (verdict === "success" && facts.problems.length > 0) verdict = facts.problems.some((p) => p.app) ? "fail-app-bug" : "inconclusive";
-      if (verdict === "success") recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook, facts.changes);
+      if (verdict === "success" && !written) recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook, facts.changes);
       break;
     }
   } catch (error) {

@@ -6,7 +6,7 @@ import { ensureManifest, stableCodeHints } from "../manifest.js";
 export function registerSubmitPlanTool(server: McpServer): void {
   server.tool(
     "submit_plan",
-    "Submits an enriched plan to Ghostly's POST /v1/run using the manifest as optional codeHints. Screenshots after each step are enabled by default (like the web UI). Video is only kept when the run fails.",
+    "Submits an enriched plan to Ghostly's POST /v1/run using the manifest as optional codeHints. Ghostly follows the steps as written, reloads the app and compares its data before and after. If a step no longer matches the screen, its AI continues from there and reports which step it was. Screenshots after each step are enabled by default (like the web UI). Video is only kept when the run fails.",
     {
       apiUrl: z.string().url().optional(),
       apiKey: z.string().min(1).optional(),
@@ -18,8 +18,8 @@ export function registerSubmitPlanTool(server: McpServer): void {
       baseUrl: z.string().url(),
       stepsJson: z.string().min(2),
       headless: z.boolean().optional(),
-      assisted: z.boolean().optional(),
-      assistV2: z.boolean().optional(),
+      assisted: z.boolean().optional().describe("Deprecated: the goal is always saved with the run."),
+      assistV2: z.boolean().optional().describe("On by default when Ghostly has an AI configured. Pass false to run without AI: the steps and the saved data are still checked, but unrequested changes are not reviewed."),
       victoryTextIncludes: z.array(z.string().min(1)).max(10).optional(),
       victorySelectorVisible: z.array(z.string().min(1)).max(10).optional(),
       victoryUrlIncludes: z.array(z.string().min(1)).max(10).optional(),
@@ -137,26 +137,19 @@ export function registerSubmitPlanTool(server: McpServer): void {
               defaultTimeoutMs: parsed.data.defaultTimeoutMs,
               ...(codeHints ? { codeHints } : {}),
             },
-            ...(args.assisted
-              ? {
-                  assisted: {
-                    goal: args.goal,
-                    model: "ghostly-mcp",
-                    generatedAt: new Date().toISOString(),
-                    promptVersion: "mcp-context-v1",
-                  },
-                }
-              : {}),
-            ...(args.assistV2
-              ? {
-                  assist: {
-                    v2: true,
-                    goal: args.goal,
-                    isFullPlan: true,
-                    ...(hasVictory ? { victory } : {}),
-                  },
-                }
-              : {}),
+            assisted: {
+              goal: args.goal,
+              model: "ghostly-mcp",
+              generatedAt: new Date().toISOString(),
+              promptVersion: "mcp-context-v1",
+            },
+            assist: {
+              v2: true,
+              goal: args.goal,
+              isFullPlan: true,
+              ...(args.assistV2 === false ? { ai: false } : {}),
+              ...(hasVictory ? { victory } : {}),
+            },
             ...(codeHints ? { codeHints } : {}),
           }),
         });

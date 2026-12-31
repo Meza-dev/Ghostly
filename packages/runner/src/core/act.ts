@@ -1,13 +1,18 @@
 import type { ElementHandle, Page } from "playwright";
+import type { Step } from "../schema.js";
 import { NetworkWatch, settle, type Exchange } from "./network.js";
 import { findControl, plain, readScreen, targetOf, type Control, type Screen, type Target } from "./screen.js";
 
 export type CoreStep =
-  | { do: "click" | "check" | "uncheck"; target: Target }
+  | { do: "click" | "check" | "uncheck" | "hover"; target: Target }
   /** `secret`: viene de una contraseña guardada; no se informa aunque el campo ya no esté. */
-  | { do: "fill" | "choose"; target: Target; value: string; secret?: true }
+  | { do: "fill" | "choose"; target: Target; value: string; secret?: true; /** Varias opciones a la vez. */ values?: string[] }
   | { do: "press"; key: string }
-  | { do: "open"; path: string };
+  | { do: "open"; path: string }
+  /** Espera a que se vea algo que el plan escrito nombra. */
+  | { do: "see"; selector: string; timeoutMs: number }
+  /** Una acción del plan escrito que este motor no sabe hacer: se dice, nunca se saltea. */
+  | { do: "unsupported"; what: string; written: Step };
 
 /** Lo que realmente pasó, medido en la página y en la red. */
 export type StepStatus = "done" | "no-effect" | "missing" | "ambiguous" | "covered" | "disabled" | "rejected" | "app-error";
@@ -27,7 +32,10 @@ export type StepResult = {
   after: Screen;
 };
 
-type Found = { screen: Screen; control: Control; element: ElementHandle<Element> } | { screen: Screen; problem: "missing" | "ambiguous"; candidates: Control[] };
+/** Una app lenta puede tardar en mostrar lo que el plan nombra. */
+const WRITTEN_FIND_MS = 8_000;
+
+type Found = { screen: Screen; control: Control; element: ElementHandle<Element> } | { screen: Screen; problem: "missing" | "ambiguous"; candidates: Control[]; detail?: string };
 
 const NEXT_NAMES = new Set(["next", "siguiente", "proxima", "proximo", "next page", "pagina siguiente", "siguiente pagina"]);
 
@@ -80,7 +88,7 @@ const invalidFields = (page: Page): Promise<string[]> =>
     return fields.map((f) => `"${(f.getAttribute("aria-label") || f.labels?.[0]?.textContent || f.placeholder || f.name).replace(/\s+/g, " ").trim()}": ${f.validationMessage}`);
   }).catch(() => []);
 
-const linesOf = (s: Screen): string[] => [...s.headings, ...s.text, ...s.lists.flatMap((l) => l.rows.map((r) => r.cells.filter(Boolean).join(" | ")))];
+export const linesOf = (s: Screen): string[] => [...s.headings, ...s.text, ...s.lists.flatMap((l) => l.rows.map((r) => r.cells.filter(Boolean).join(" | ")))];
 
 export class Actor {
   readonly watch: NetworkWatch;
@@ -114,8 +122,68 @@ export class Actor {
     return (await readScreen(this.page)).screen;
   }
 
+  private readonly expected = new Map<string, Promise<boolean>>();
+  private readonly visible = (selector: string, timeout: number): Promise<boolean> =>
+    this.page.locator(selector).locator("visible=true").first().waitFor({ state: "visible", timeout }).then(() => true, () => false);
+  /** Empieza a mirar antes de actuar: un aviso puede aparecer y borrarse durante el paso anterior. */
+  watchFor(selector: string, timeoutMs: number): void {
+    this.expected.set(selector, this.visible(selector, timeoutMs));
+  }
+
+  /** Busca lo que nombra un selector escrito. Si hay varios a la vista no elige. */
+  private async locateWritten(selector: string): Promise<Found> {
+    const end = Date.now() + Math.max(this.opts.findMs ?? 0, WRITTEN_FIND_MS);
+    let several = 0;
+    for (;;) {
+      let handles: ElementHandle<Element>[];
+      try {
+        handles = (await this.page.locator(selector).elementHandles()) as ElementHandle<Element>[];
+      } catch (error) {
+        const text = (error as Error).message.split("\n")[0] ?? "";
+        // Navegó mientras se buscaba: se busca de nuevo.
+        if (!/selector|parsing|engine/i.test(text) && Date.now() < end) {
+          await this.page.waitForTimeout(200);
+          continue;
+        }
+        return { screen: (await readScreen(this.page)).screen, problem: "missing", candidates: [], detail: `El selector ${selector} no se puede usar: ${text}` };
+      }
+      const shown: ElementHandle<Element>[] = [];
+      for (const h of handles) if (await h.isVisible().catch(() => false)) shown.push(h);
+      // Una casilla real puede estar escondida detrás de su dibujo.
+      const usable = shown.length > 0 ? shown : handles.length === 1 ? handles : [];
+      if (usable.length > 0) {
+        const { screen, controlOf, elementOf } = await readScreen(this.page);
+        const found: Array<{ element: ElementHandle<Element>; control?: Control; inside?: boolean }> = [];
+        for (const element of usable) {
+          const at = await controlOf(element).catch(() => undefined);
+          if (at && found.some((f) => f.control === at.control)) continue;
+          found.push({ element, ...at });
+        }
+        const [only] = found;
+        if (only && found.length === 1) {
+          const control = only.control ?? (await this.describe(only.element, selector));
+          return { screen, control, element: only.control && only.inside ? await elementOf(only.control) : only.element };
+        }
+        several += 1;
+        if (several > 5 || Date.now() > end) {
+          return { screen, problem: "ambiguous", candidates: found.flatMap((f) => (f.control ? [f.control] : [])), detail: `El selector ${selector} encuentra ${found.length} elementos a la vista y no se sabe cuál es` };
+        }
+      }
+      if (Date.now() > end) return { screen: (await readScreen(this.page)).screen, problem: "missing", candidates: [], detail: `No hay nada en la pantalla para el selector ${selector}` };
+      await this.page.waitForTimeout(200);
+      await settle(this.page, this.watch);
+    }
+  }
+  /** Un elemento que la lectura de pantalla no cuenta como control: tapado, o un simple texto que reacciona al clic. */
+  private async describe(element: ElementHandle<Element>, selector: string): Promise<Control> {
+    const is = await element.evaluate((el) => ({ tag: el.tagName.toLowerCase(), type: el.getAttribute("type") ?? "", text: (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 80) }));
+    const kind: Control["kind"] = is.tag === "select" ? "select" : is.type === "checkbox" ? "check" : is.type === "radio" ? "radio" : is.type === "file" ? "file" : is.tag === "input" || is.tag === "textarea" ? "field" : is.tag === "a" ? "link" : "button";
+    return { id: 0, kind, name: is.text || selector, ...(is.type === "password" ? { secret: true as const } : {}) };
+  }
+
   /** Busca el control; espera si todavía no está y recorre las páginas de la lista si se pidió una fila. */
   private async locate(target: Target): Promise<Found> {
+    if (target.selector) return this.locateWritten(target.selector);
     const wait = this.opts.findMs ?? 4_000;
     const end = Date.now() + wait;
     const settled = Date.now() + wait / 2;
@@ -165,32 +233,52 @@ export class Actor {
     this.refusedPrompt = false;
     const timeout = this.opts.actMs ?? 5_000;
     let before: Screen;
+    /** El paso como se informa: con el nombre que se ve y la opción que quedó elegida. */
+    let told: CoreStep = step;
     let control: Control | undefined;
     let failure: { status: StepStatus; detail: string } | undefined;
     let touched: { element: ElementHandle<Element>; looks: string } | undefined;
 
-    if (step.do === "press" || step.do === "open") {
+    if (!("target" in step)) {
       before = (await readScreen(this.page)).screen;
-      if (step.do === "press") await this.page.keyboard.press(step.key);
+      if (step.do === "unsupported") failure = { status: "missing", detail: `Este motor no sabe hacer "${step.what}"` };
+      else if (step.do === "see") {
+        const { selector, timeoutMs } = step;
+        const already = this.expected.get(selector);
+        this.expected.delete(selector);
+        const seen = already ? (await already) || (await this.visible(selector, Math.min(timeoutMs, 1_500))) : await this.visible(selector, timeoutMs);
+        if (!seen) failure = { status: "missing", detail: `No apareció ${selector}` };
+      }
+      else if (step.do === "press") await this.page.keyboard.press(step.key);
       else await this.page.goto(new URL(step.path, this.opts.baseUrl).toString(), { waitUntil: "domcontentloaded" }).catch((e: Error) => (failure = { status: "app-error", detail: `No se pudo abrir ${step.path}: ${e.message.split("\n")[0]}` }));
     } else {
       const found = await this.locate(step.target);
       before = found.screen;
       const where = step.target.row ? ` en la fila "${step.target.row}"` : "";
       if ("problem" in found) {
-        failure = found.problem === "missing"
+        failure = found.detail ? { status: found.problem, detail: found.detail } : found.problem === "missing"
           ? { status: "missing", detail: `No hay ningún control "${step.target.name}"${where}` }
           : { status: "ambiguous", detail: `Hay ${found.candidates.length} controles "${step.target.name}"${where}: ${found.candidates.slice(0, 6).map((c) => `[${c.id}]${c.row ? ` fila "${c.row}"` : ""}`).join(", ")}` };
       } else {
         control = found.control;
         const { element } = found;
+        // Desde acá el paso se nombra por lo que se ve, como los demás.
+        if (step.target.selector && control.id > 0) told = { ...step, target: { ...targetOf(before, control), selector: step.target.selector } };
         // Un botón puede habilitarse un instante después de completar el formulario.
         for (let i = 0; i < 5 && !(await element.isEnabled().catch(() => true)); i += 1) await this.page.waitForTimeout(150);
         const usable = await element.isEnabled().catch(() => true);
         const act = async (): Promise<void> => {
           if (step.do === "click") await press(element, found.control.kind, timeout);
+          else if (step.do === "hover") await element.hover({ timeout });
           else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
           else if (step.do === "choose") {
+            // El valor interno de una opción también sirve en un plan escrito; se informa el texto que ve la persona.
+            if (step.target.selector) {
+              await element.selectOption(step.values ?? step.value, { timeout: 2_000 });
+              const chosen = await element.evaluate((el) => Array.from((el as HTMLSelectElement).selectedOptions ?? [], (o) => (o.textContent ?? "").replace(/\s+/g, " ").trim()).join(", "));
+              told = { ...step, ...told, value: chosen || step.value } as CoreStep;
+              return;
+            }
             const label = control?.options?.find((o) => o === step.value) ?? control?.options?.find((o) => plain(o) === plain(step.value)) ?? step.value;
             await element.selectOption({ label }, { timeout: 2_000 });
           } else {
@@ -260,7 +348,7 @@ export class Actor {
 
     const old = new Set(linesOf(before));
     return {
-      step,
+      step: told,
       status: failure?.status ?? "done",
       detail: failure?.detail ?? "",
       ...(control ? { control } : {}),

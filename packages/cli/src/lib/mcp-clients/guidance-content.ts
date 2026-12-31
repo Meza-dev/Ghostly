@@ -14,7 +14,7 @@ Choose the Ghostly MCP tool that matches the user's intent.
 | Run or save a browser flow | Use \`ghostly_run_flow\` to validate the requested flow. Call \`submit_plan\` only when the user asks to save it. Resolve the project with \`list_ghostly_projects\` and check the saved run with \`get_run\`. |
 | Review security hygiene | Use \`ghostly_audit_security\`. See [Defensive security review](#defensive-security-review). |
 
-Save a validated flow with deterministic replay by default by omitting \`assistV2\`. Set \`assistV2: true\` only when the user asks for Ghostly's self-healing and judge supervision.
+\`submit_plan\` follows the steps as written and then checks the app's saved data. Write the \`goal\` with every value the test sends, because the result is judged against it. If a step no longer matches the screen, Ghostly's AI continues from there and the result names that step: update it in the plan. Omit \`assistV2\`. Set \`assistV2: false\` only when the user asks to run without AI.
 
 For browser selector discovery, use \`get_project_map\`, \`read_flow_docs\` and \`analyze_component\` as needed. Pass the absolute \`projectRoot\` to these tools and \`submit_plan\` when the MCP client runs outside the target project. Run browser flows against a test environment with synthetic data.
 

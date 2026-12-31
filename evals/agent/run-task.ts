@@ -1,6 +1,6 @@
 // Runs one task like the web app does (first look, first plan, assisted run) and prints one JSON line.
 import { readFileSync } from "node:fs";
-import { captureRecon, runAssistedFlow, runFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
+import { captureRecon, runAssistedFlow, runCoreFlow, runFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
 import { loadConfig } from "../../apps/api/src/config.js";
 import { createAsk, createHealer, createJudge, createStrategist } from "../../apps/api/src/services/assist-orchestrator.js";
 import { exam, expectedData, sameData } from "./exam.js";
@@ -50,7 +50,8 @@ const events: unknown[] = [];
 const start = Date.now();
 let run: any;
 let error: string | undefined;
-// EVAL_PLAN measures a plan already written, as submit_plan sends it: "replay" is its default, "assisted" is assistV2.
+// EVAL_PLAN measures a plan already written, as submit_plan sends it: "core" is its default and
+// "core-code" the same without AI; "replay" and "assisted" are the two older engines.
 // EVAL_PLANS is the file that record-plan.ts filled.
 const planMode = process.env.EVAL_PLAN;
 const written = planMode ? readFileSync(process.env.EVAL_PLANS!, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((p) => p.id === task.id)?.steps : undefined;
@@ -58,7 +59,12 @@ if (planMode && !written) throw new Error(`No plan for ${task.id}`);
 if (planMode) try {
   const parsed = safeParseRunInput({ baseUrl: app.base, steps: written, headless: true, captureScreenshotAfterEachStep: false });
   if (!parsed.success) throw new Error(`Invalid plan: ${parsed.error.message}`);
-  if (planMode === "replay") {
+  if (planMode === "core" || planMode === "core-code") {
+    run = await runCoreFlow({ ...parsed.data, assist: { v2: true, goal, isFullPlan: true, victory: { textIncludes: [task.successText] }, maxLoopMs: v2.maxLoopMs } } as never, {
+      ...(planMode === "core" ? { ask: createAsk(options) } : {}),
+      log: (type: string, details?: unknown) => { events.push({ at: Date.now() - start, type, details }); },
+    });
+  } else if (planMode === "replay") {
     run = await runFlow(parsed.data, {});
     const failed = run.steps.find((s: any) => !s.ok);
     run.verdict ??= run.ok ? "pass" : "fail";

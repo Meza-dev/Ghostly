@@ -27,9 +27,16 @@ export type Target = {
   kind?: Control["kind"]; name: string; row?: string; loose?: true; place?: string; testId?: string; nth?: number;
   /** Se pidió uno que todavía no estaba, y estos con el mismo nombre ya estaban: no son ese. */
   known?: string[];
+  /** Escrito por quien armó el plan (Playwright). Manda sobre todo lo demás. */
+  selector?: string;
 };
 
-type Reading = { screen: Screen; elementOf: (control: Control) => Promise<ElementHandle<Element>> };
+type Reading = {
+  screen: Screen;
+  elementOf: (control: Control) => Promise<ElementHandle<Element>>;
+  /** El control al que pertenece un elemento: él mismo, el que lo contiene, o el único que tiene adentro. */
+  controlOf: (element: ElementHandle<Element>) => Promise<{ control: Control; inside: boolean } | undefined>;
+};
 
 // Algunos compiladores agregan llamadas a `__name`, que adentro de la página no existe.
 const SCAN_SCRIPT = `(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`;
@@ -50,6 +57,16 @@ async function read(page: Page): Promise<Reading> {
       const element = found.asElement();
       if (!element) throw new Error(`Control ${control.id} sin elemento`);
       return element as ElementHandle<Element>;
+    },
+    controlOf: async (element) => {
+      const at = await handle.evaluate((r, { el, list }) => {
+        const all = list.map((i) => r.elements[i] as Element);
+        for (let e: Element | null = el as Element; e; e = e.parentElement) if (all.includes(e)) return { i: all.indexOf(e), inside: false };
+        const within = all.flatMap((e, i) => ((el as Element).contains(e) ? [i] : []));
+        return { i: within.length === 1 ? (within[0] ?? -1) : -1, inside: true };
+      }, { el: element, list: indexes });
+      const control = controls[at.i];
+      return control && { control, inside: at.inside };
     },
   };
 }

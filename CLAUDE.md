@@ -131,7 +131,7 @@ Artifacts persist in Engram by default (topic keys `sdd/<change>/<phase>`). `/sd
 | Run or save a browser flow | Validate with `ghostly_run_flow`. Use `submit_plan` only when the user asks to save it. Get the project ID with `list_ghostly_projects` and check the saved run with `get_run`. |
 | Review security hygiene | `ghostly_audit_security` performs a bounded, static, read-only review. Honor any relative `scope` and report evidence, impact, mitigation and coverage gaps. |
 
-Save a validated flow with deterministic replay by default by omitting `assistV2`. Set `assistV2: true` only when the user asks for Ghostly's self-healing and judge supervision.
+`submit_plan` follows the steps as written and then checks the app's saved data. Write the `goal` with every value the test sends, because the result is judged against it. If a step no longer matches the screen, Ghostly's AI continues from there and the result names that step: update it in the plan. Omit `assistV2`. Set `assistV2: false` only when the user asks to run without AI.
 
 Use `get_project_map`, `read_flow_docs` and `analyze_component` as needed for browser selectors. Pass the absolute `projectRoot` to those tools and `submit_plan` when the MCP client runs outside the target project. Run browser flows against a test environment with synthetic data.
 

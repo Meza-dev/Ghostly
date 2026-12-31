@@ -513,6 +513,22 @@ async function applyStep(
     case "snapshot": {
       return;
     }
+    case "selectOption": {
+      await page.selectOption(step.selector, step.value, { timeout: defaultTimeoutMs });
+      return;
+    }
+    case "check":
+    case "uncheck": {
+      await page.setChecked(step.selector, step.action === "check", { timeout: defaultTimeoutMs });
+      return;
+    }
+    case "hover": {
+      await page.hover(step.selector, { timeout: defaultTimeoutMs });
+      return;
+    }
+    default:
+      // Nunca se informa como hecho algo que no se hizo.
+      throw new Error(`Este motor no sabe hacer "${step.action}"`);
   }
 }
 

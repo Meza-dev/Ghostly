@@ -20,6 +20,7 @@ import { Hono } from "hono";
 import { loadConfig } from "../config.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { redactAssistedMeta } from "../lib/redact-assist.js";
+import { isLlmProviderConfigured } from "../llm/client.js";
 import { createAsk, createHealer, createJudge, createStrategist } from "../services/assist-orchestrator.js";
 import { deleteCoreRecipe, getCoreRecipe, saveCoreRecipe } from "../store/core-recipes.js";
 import { runControlRegistry } from "../services/run-control.js";
@@ -51,6 +52,8 @@ const assistV2Schema = z.object({
   v2: z.literal(true),
   goal: z.string().min(1),
   isFullPlan: z.boolean().optional(),
+  /** `false`: un plan escrito se sigue y se comprueba sin consultar a la IA. */
+  ai: z.boolean().optional(),
   maxHealingAttemptsPerStep: z.number().int().min(0).max(3).optional(),
   observerMaxNodes: z.number().int().min(50).max(1000).optional(),
   victory: z
@@ -448,8 +451,7 @@ runRouter.post("/run", async (c) => {
       let memoryCandidateSteps: Step[] = [];
       let replayedFromMemory = false;
       let assistedResultForMemoryGuard: AssistedRunResult | undefined;
-      // Un plan completo ya escrito (isFullPlan) se respeta paso a paso: lo sigue ejecutando el motor actual.
-      const useCoreV3 = assistV2 !== undefined && appConfig.assistCore === "v3" && assistV2.isFullPlan !== true;
+      const useCoreV3 = assistV2 !== undefined && appConfig.assistCore === "v3";
       const logAssistEvent = (message: string, details?: Record<string, unknown>) => {
         // eslint-disable-next-line no-console
         console.log(`[assist-run v2] ${message}`, details ?? {});
@@ -465,8 +467,11 @@ runRouter.post("/run", async (c) => {
         });
       };
       if (assistV2 && useCoreV3) {
-        const ask = createAsk({ llmTimeoutMs: appConfig.assist.llmTimeoutMs, chunkSize: appConfig.assistV2.chunkSize, lang });
-        const memoryMode = assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
+        // Un plan ya escrito (submit_plan) se sigue tal cual: no necesita la IA para arrancar ni una corrida guardada.
+        const isFullPlan = assistV2.isFullPlan === true;
+        const withoutAi = isFullPlan && (assistV2.ai === false || !isLlmProviderConfigured());
+        const ask = withoutAi ? undefined : createAsk({ llmTimeoutMs: appConfig.assist.llmTimeoutMs, chunkSize: appConfig.assistV2.chunkSize, lang });
+        const memoryMode = isFullPlan ? "off" : assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
         const memoryKey = { userId: user.id, project, baseUrl: parsed.data.baseUrl, goal: assistV2.goal };
         const recipe = memoryMode === "adaptive" ? await getCoreRecipe(memoryKey).catch(() => undefined) : undefined;
         const coreResult = await runCoreFlow(
@@ -475,11 +480,12 @@ runRouter.post("/run", async (c) => {
             assist: {
               v2: true,
               goal: assistV2.goal,
+              ...(isFullPlan ? { isFullPlan } : {}),
               ...(assistV2.victory ? { victory: assistV2.victory } : {}),
               maxLoopMs: assistV2.maxLoopMs ?? appConfig.assistV2.maxLoopMs,
             },
           },
-          { ask, log: logAssistEvent },
+          { ...(ask ? { ask } : {}), log: logAssistEvent },
           { signal: controller.signal, ...(recipe ? { recipe } : {}) },
         );
         result = coreResult;

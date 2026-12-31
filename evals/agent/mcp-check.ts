@@ -1,5 +1,5 @@
 // Sends written plans through the real MCP server and API, as Claude or Cursor would, and prints what they would read.
-// Usage: tsx mcp-check.ts <apiUrl> <assisted|replay> <task ids...>. The key is read from ~/.ghostly/auth.json, as in a normal install.
+// Usage: tsx mcp-check.ts <apiUrl> <ai|code> <task ids...>. The key is read from ~/.ghostly/auth.json, as in a normal install.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { exam, expectedData, sameData } from "./exam.js";
@@ -25,7 +25,7 @@ for (const id of ids) {
   const sent = await call("submit_plan", {
     project: project.id, goal: task.goal, baseUrl: app.base, stepsJson: JSON.stringify(plans.find((p) => p.id === id).steps), headless: true,
     ...(process.env.EVAL_NO_VIDEO ? { recordVideoOnFailure: false } : {}),
-    ...(mode === "assisted" ? { assistV2: true, victoryTextIncludes: [task.successText] } : {}),
+    victoryTextIncludes: [task.successText], ...(mode === "code" ? { assistV2: false } : {}),
   });
   const answer = JSON.parse(sent.response);
   const runId = answer.runId ?? answer.id;
