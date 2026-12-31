@@ -58,6 +58,18 @@ async function type(page: Page, element: ElementHandle<Element>, control: Contro
   if (flat(now) !== flat(value)) await element.fill(value, { timeout });
 }
 
+/** Muchas casillas son un dibujo sobre una casilla real escondida: si no se puede apretar, se aprieta su etiqueta, como haría una persona. */
+async function press(element: ElementHandle<Element>, kind: Control["kind"] | undefined, timeout: number): Promise<void> {
+  if (kind !== "check" && kind !== "radio") return element.click({ timeout });
+  try {
+    await element.click({ timeout: 1_500 });
+  } catch (error) {
+    const label = (await element.evaluateHandle((el) => (el as HTMLInputElement).labels?.[0] ?? el.closest("label"))).asElement();
+    if (!label) throw error;
+    await label.click({ timeout });
+  }
+}
+
 /** Los campos por los que el navegador no dejó enviar el formulario: lo avisa en un globo que no está en la página. */
 const invalidFields = (page: Page): Promise<string[]> =>
   page.evaluate(() => {
@@ -168,14 +180,14 @@ export class Actor {
         for (let i = 0; i < 5 && !(await element.isEnabled().catch(() => true)); i += 1) await this.page.waitForTimeout(150);
         const usable = await element.isEnabled().catch(() => true);
         const act = async (): Promise<void> => {
-          if (step.do === "click") await element.click({ timeout });
+          if (step.do === "click") await press(element, found.control.kind, timeout);
           else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
           else if (step.do === "choose") {
             const label = control?.options?.find((o) => o === step.value) ?? control?.options?.find((o) => plain(o) === plain(step.value)) ?? step.value;
             await element.selectOption({ label }, { timeout: 2_000 });
           } else {
             const on = step.do === "check";
-            await element.setChecked(on, { timeout: 1_500 }).catch(() => element.click({ timeout, force: true }));
+            await element.setChecked(on, { timeout: 1_500 }).catch(() => press(element, found.control.kind, timeout));
           }
         };
         if (step.do === "click") touched = { element, looks: await looksOf(element) };

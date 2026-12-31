@@ -1,6 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { chromium } from "playwright";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiProviderError } from "../../assist/ai-provider-error.js";
 import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
@@ -62,7 +64,7 @@ const login = { steps: [{ do: "fill", on: 1, value: "admin" }, { do: "fill", on:
 const add = { steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "click", on: 2 }], more: false, expect: [{ kind: "added", values: ["Zoe"] }] };
 const ok = { verdict: "ok", summary: "Se agregó a Zoe.", reason: "Fila nueva." };
 
-async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe", opts: CoreOptions = {}) {
+async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe", opts: CoreOptions = {}, extra: { artifactsDir?: string; recordVideoOnFailure?: boolean } = {}) {
   const prompts: string[] = [];
   const ask = async (role: AskRole, _system: string, user: string) => {
     prompts.push(`${role}\n${user}`);
@@ -73,7 +75,7 @@ async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe
   };
   const input = safeParseRunInput({ baseUrl: `${base}/`, steps: [{ action: "goto", url: "/" }] });
   if (!input.success) throw input.error;
-  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal } }, { ask }, opts);
+  const result = await runCoreFlow({ ...input.data, ...extra, assist: { v2: true, goal } }, { ask }, opts);
   return { result, prompts, roles: prompts.map((p) => p.split("\n")[0]) };
 }
 
@@ -84,6 +86,30 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const { result, prompts } = await run({ planner: [login, archive, { steps: [{ do: "click", on: { name: "Archived" } }], more: false }], judge: [ok] }, "archive Luis");
     expect(prompts.some((p) => p.includes('"Luis" ya no está en esta lista'))).toBe(true);
     expect(result.verdict).toBe(verdict);
+  });
+  it("si la IA da vueltas entre las mismas pantallas, se le avisa una vez y después se corta", async () => {
+    mode = "archive";
+    const around = { steps: [{ do: "click", on: { name: "Archived" } }], more: true };
+    const warned = (prompts: string[]) => prompts.filter((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).length;
+    const lost = await run({ planner: [login, around], judge: [{ ...ok, verdict: "agent-failed" }] }, "archive Luis");
+    expect(warned(lost.prompts)).toBe(1);
+    expect(lost.result.verdict).toBe("fail-agent-lost");
+  });
+  it("si la máquina no puede grabar video, la prueba se hace igual", async () => {
+    const launch = chromium.launch.bind(chromium);
+    const spy = vi.spyOn(chromium, "launch").mockImplementationOnce(async (options) => {
+      const browser = await launch(options);
+      const open = browser.newContext.bind(browser);
+      browser.newContext = async (o) => {
+        const context = await open();
+        if (o?.recordVideo) context.newPage = () => Promise.reject(new Error("Executable doesn't exist at ffmpeg"));
+        return context;
+      };
+      return browser;
+    });
+    const { result } = await run({ planner: [login, add], judge: [ok] }, "add Zoe", {}, { artifactsDir: tmpdir(), recordVideoOnFailure: true });
+    spy.mockRestore();
+    expect(result.verdict).toBe("success");
   });
   it("un valor que el objetivo no nombra y no se ve no impide aprobar; uno que sí nombra, lo impide", async () => {
     const withColor = { ...add, steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "fill", on: 2, value: "red" }, { do: "click", on: 3 }] };

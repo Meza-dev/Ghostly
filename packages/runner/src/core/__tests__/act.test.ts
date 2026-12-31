@@ -96,6 +96,13 @@ describe("Actor", () => {
     }
   });
 
+  it("marca una casilla escondida detrás de su dibujo, con clic o con marcar", async () => {
+    for (const step of [click("Done"), { do: "check", target: { name: "Done" } } as const]) {
+      const a = await open(`<label style="display:inline-block;padding:4px"><input type="checkbox" aria-label="Done" style="position:absolute;left:-9999px"><span>☐</span></label>`);
+      expect(await a.perform(step)).toMatchObject({ status: "done", after: { controls: [{ checked: true }] } });
+    }
+  }, 20_000);
+
   it("informa un clic sin efecto después de un segundo intento", async () => {
     const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
     expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });

@@ -106,9 +106,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   let replay: CoreRunResult["replay"];
 
   try {
-    context = await browser.newContext(input.recordVideoOnFailure && artifactsDir ? { recordVideo: { dir: artifactsDir } } : undefined);
-    const ctx = context;
-    const page = await ctx.newPage();
+    const open = async (video?: { dir: string }) => (context = await browser.newContext(video ? { recordVideo: video } : undefined)).newPage();
+    // El video es un extra: si la máquina no puede grabar (falta ffmpeg), la prueba se hace igual.
+    const page = input.recordVideoOnFailure && artifactsDir ? await open({ dir: artifactsDir }).catch(() => context?.close().then(() => open()) ?? open()) : await open();
+    const ctx = page.context();
     video = page.video();
     page.setDefaultTimeout(input.defaultTimeoutMs);
     const actor = new Actor(page, { baseUrl: input.baseUrl });
@@ -132,6 +133,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     let blocked = "";
     const asked = new Set<string>();
     const refused = new Set<string>();
+    const walked = new Set<string>();
 
     /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
     const fresh = new Map<string, Promise<View | undefined>>();
@@ -174,6 +176,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       if (result.sent.length > 0) {
         changed = true;
         fresh.clear();
+        walked.clear();
       }
       screen = result.after;
       remember(screen);
@@ -229,6 +232,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           blocked = next.blocked;
           return `La planificación dice que no se puede: ${next.blocked}`;
         }
+        // Dar vueltas entre las mismas pantallas no avanza: se le avisa una vez, y a la segunda se termina.
+        const walk = `${screenKey(screen)}${JSON.stringify(next.steps)}`;
+        if (next.steps.length > 0 && walked.has(walk)) {
+          if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
+          why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar. Probá otro camino: un menú, más opciones, editar u otra sección.`;
+          continue;
+        }
         // Misma pantalla y misma respuesta: insistir no cambia nada.
         const signature = `${screenKey(screen)}${JSON.stringify(next.steps)}${JSON.stringify(why)}`;
         if (next.steps.length > 0 && asked.has(signature)) return `Se trabó: ${why}`;
@@ -253,6 +263,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           why = explain(trouble);
           continue;
         }
+        walked.add(walk);
         if (!next.more) return "Se hicieron todos los pasos planeados.";
         why = "Los pasos anteriores se hicieron. Esta es la pantalla nueva: seguí con lo que falta.";
       }
