@@ -168,3 +168,15 @@ Interruptor: `ASSIST_CORE=v3`. Sin eso se usa el motor anterior. Los planes comp
 - Núcleo anterior en la segunda app (27 tareas × 2, 50 corridas válidas): 17/34 posibles, 9 aprobaciones falsas en 16, 2 aprobadas sin hacer; 6,6 consultas, US$0,0023, mediana 214 s.
 - Metas de S11: 0 falsas y ≥95 % cumplidas. Consultas: 4 de mediana contra una meta supuesta de 3; pendiente la repetición con 1 (T9) y la app reservada (T10).
 - Los errores de tipos de `apps/web` (2) y `mcp-server` (72) en este entorno ya están en `main`.
+
+### L6. Repetir corridas (T9) y verificación independiente (2026-12-31)
+Hecho: receta guardada aparte, una consulta al repetir. Examen repitiendo (68 × 2, antes de las correcciones): 96/98 posibles, 0 aprobaciones falsas en 38.
+La verificación encontró tres fallas, corregidas en `a295800` y `ca9cea4`. En la segunda revisión:
+- Contraseña visible: cerrada, incluido el campo que pasa a ser de texto (`finalPlan`).
+- Envío con valores que el formulario ya traía: volver a guardar lo mismo y perder el envío se ven igual. Queda "sin comprobar": no se aprueba ni se culpa a la app.
+- **Abierto:** al repetir "el más barato", todavía se puede guardar un control elegido por los datos cuando su nombre es una sola palabra, es una casilla, o se distingue solo por su sección. T9 no se cierra hasta resolverlo. Solo afecta al modo asistido con `ASSIST_CORE=v3`, que está apagado.
+
+### L7. Pregunta del usuario sobre el foco (2026-12-31)
+> Preferiría que nos enfoquemos en todo caso en el de MCP y que justamente el core, que sería la funcionalidad, independientemente de con qué lo uses, funcione perfectamente. Si una vez hacemos que ya eso funcione perfectamente, ya después podemos, sí, tratar de que funcione con el lenguaje natural. ¿Qué opinas de esto?
+
+Comprobado en el código: el núcleo nuevo solo se usa en el asistido. `submit_plan` del MCP y el modo avanzado siguen con `runFlow` o con el pipeline anterior (`isFullPlan`). Se le recomendó pasar el foco al MCP y pausar el asistido; falta su confirmación.

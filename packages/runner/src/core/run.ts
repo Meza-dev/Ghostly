@@ -12,7 +12,7 @@ import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, type Control, type Screen } from "./screen.js";
-import { checkExpectations, checkValues, describeChange, diffViews, readView, savedAlready, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, checkValues, describeChange, diffViews, readView, sameAsBefore, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -325,7 +325,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const mine = results.filter((r) => !lookSteps.has(r));
       const values = checkValues(sentValues(mine), changes, after);
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
-      const already = changes.length === 0 && savedAlready(mine, values, after);
+      const already = changes.length === 0 && sameAsBefore(mine, values);
       const shown = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), changes);
       for (const v of values) {
         const opened = shown.get(v);
@@ -343,7 +343,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         else bad(`"${v.field}" = "${v.value}" no quedó en ninguna pantalla`, true);
       }
-      for (const { result, unseen, ...e } of checkExpectations(already ? expect.map((e) => (e.kind === "modified" ? { ...e, kind: "present" as const } : e)) : expect, changes, after, screen, values.map((v) => v.value))) {
+      for (const { result, unseen, ...e } of checkExpectations(expect, changes, after, screen, values.map((v) => v.value))) {
         const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);
@@ -351,7 +351,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else bad(`no se cumple lo esperado (${text})`, false);
       }
       const accepted = results.some((r) => !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
-      if (accepted && changes.length === 0 && already) checks.push("REVISAR: los datos ya tenían esos valores antes de empezar; se volvieron a guardar iguales");
+      if (accepted && already) {
+        // Volver a guardar lo mismo y perder el envío se ven igual: no se aprueba ni se culpa a la app.
+        const text = "el formulario ya traía esos mismos valores y los datos no cambiaron: no se puede saber si se guardó";
+        checks.push(`SIN COMPROBAR: ${text}`);
+        problems.push({ text, app: false });
+      }
       else if (accepted && changes.length === 0) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
       const unread = pairs.filter((p) => !p.to).map((p) => p.key);
       if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
@@ -425,7 +430,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
   const ok = verdict === "success";
   const verdictReason = redactOrTruncateText(redactSecretValues(reason)) || undefined;
-  const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control));
+  const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control, hidesValue(r)));
   emit("judge_verdict", { reason: stopReason, verdict, confidence: verdict === "inconclusive" ? "low" : "high", summary: verdictReason });
   emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls });
   return {

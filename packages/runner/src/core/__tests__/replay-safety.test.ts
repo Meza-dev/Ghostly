@@ -36,14 +36,19 @@ it("no aprueba un envío perdido aunque el valor venga precargado en el formular
 
 it("al repetir, un campo de contraseña que ya no está no la deja en eventos ni consultas", { timeout: 40_000 }, async () => {
   let label = "Password";
-  const app = await serve((m) => m === "POST" ? { go: "/" } : { html: `<form method="post"><label>${label} <input type="password" name="p"></label><button>Enter</button></form>` });
+  let type = "password";
+  const app = await serve((m) => m === "POST" ? { go: "/" } : { html: `<form method="post"><label>${label} <input type="${type}" name="p"></label><button>Enter</button></form>` });
   const goal = 'Enter with "Zq9!vault".';
   const plan = { steps: [{ do: "fill", on: 1, value: "Zq9!vault" }, { do: "click", on: 2 }], more: false };
   const recipe = (await run(app.url, goal, plan)).result.recipe;
   expect(recipe).toBeDefined();
   label = "Access key";
   const { result, prompts } = await run(app.url, goal, plan, { recipe });
+  label = "Password";
+  type = "text";
+  const visible = (await run(app.url, goal, plan, { recipe })).result;
   app.close();
+  expect(JSON.stringify([visible.events, visible.finalPlan])).not.toContain("Zq9!vault");
   expect(JSON.stringify(result.events)).not.toContain("Zq9!vault");
   expect(prompts.map((p) => p.replace(/^OBJETIVO:.*$/m, "")).join("\n")).not.toContain("Zq9!vault");
 });

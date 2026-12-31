@@ -159,11 +159,11 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect(people).toEqual(["Ana", "Luis", "Zoe"]);
   });
 
-  it("volver a guardar lo que ya estaba no es una falla de la app; perder un cambio, sí", async () => {
+  it("volver a guardar lo que ya estaba no se aprueba ni culpa a la app; perder un cambio sí es una falla", async () => {
     const setCity = { steps: [{ do: "fill", on: 2, value: "Salta" }, { do: "click", on: 3 }], more: false, expect: [{ kind: "modified", values: ["Salta"] }] };
     mode = "city";
     city = "Salta";
-    expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("success");
+    expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("inconclusive");
     mode = "city-lost";
     city = "Tigre";
     expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("fail-app-bug");

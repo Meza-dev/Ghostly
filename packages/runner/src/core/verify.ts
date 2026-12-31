@@ -234,23 +234,9 @@ const columnFor = (columns: string[], field: string): number => {
   return columns.findIndex((c) => plain(c) !== "" && (` ${f} `.includes(` ${plain(c)} `) || ` ${plain(c)} `.includes(` ${f} `)));
 };
 
-/**
- * Se volvió a guardar lo que ya había. Un valor precargado no alcanza: puede ser
- * el valor por defecto de un formulario nuevo. Tiene que haber un registro que ya
- * muestre cada valor en su columna, y el formulario tiene que haberlo abierto a él.
- */
-export function savedAlready(results: StepResult[], sent: SentValue[], after: View[]): boolean {
-  if (sent.length === 0 || results.some((r) => r.status !== "done")) return false;
-  if (!sent.every((s) => plain(s.value) !== "" && plain(s.value) === plain(s.previous))) return false;
-  const loaded = new Set(results.flatMap((r) => r.before.controls.filter((c) => c.kind === "field" && c.value).map((c) => plain(c.value ?? ""))));
-  return after.some((v) => v.lists.some((l) => l.rows.some((row) => {
-    const id = first(row);
-    return id !== undefined && loaded.has(plain(id)) && sent.every((s) => {
-      const at = columnFor(l.columns, s.field);
-      return at >= 0 && shows(row[at] ?? "", s.value);
-    });
-  })));
-}
+/** Todo lo enviado es lo que el formulario ya traía: un dato guardado antes o un valor por defecto, no hay cómo distinguirlos. */
+export const sameAsBefore = (results: StepResult[], sent: SentValue[]): boolean =>
+  sent.length > 0 && results.every((r) => r.status === "done") && sent.every((s) => plain(s.value) === plain(s.previous));
 
 /** Cada valor enviado tiene que verse en los datos que cambiaron. */
 export function checkValues(sent: SentValue[], changes: Change[], after: View[]): ValueCheck[] {
