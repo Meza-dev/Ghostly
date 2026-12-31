@@ -1,12 +1,14 @@
 // Writes the plan a coding agent would send through the MCP for one task: selectors that are unique on the healthy
-// app, and a final check. Prints one JSON line; `valid` says that the plain replay does the task on the healthy app.
+// app, and a final check. Prints one JSON line; `ok`, `dataOk` and `checked` say that it works on the healthy app.
 import { runCoreFlow } from "../../packages/runner/src/core/run.js";
 import { Actor } from "../../packages/runner/src/core/act.js";
-import { runFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
+import { safeParseRunInput } from "../../packages/runner/dist/index.js";
+import { createRequire } from "node:module";
 import { loadConfig } from "../../apps/api/src/config.js";
 import { createAsk } from "../../apps/api/src/services/assist-orchestrator.js";
 import { exam, expectedData, sameData } from "./exam.js";
 
+const { chromium } = createRequire(new URL("../../packages/runner/package.json", import.meta.url))("playwright") as typeof import("playwright");
 const task = exam.find((t) => t.id === process.argv[2]);
 if (!task) throw new Error(`Unknown task ${process.argv[2]}`);
 const print = console.log.bind(console);
@@ -18,8 +20,7 @@ const recorded: Recorded[] = [];
 const q = JSON.stringify;
 
 /** Selectors an agent could read in the source: test id, id, name, then role and name, inside its row if repeated. */
-async function selectorFor(actor: any, target: any): Promise<string | undefined> {
-  const found = await actor.locate(target);
+async function selectorFor(actor: any, found: any): Promise<string | undefined> {
   if (!found.element) return undefined;
   const { control: c, element } = found;
   const facts = await element.evaluate((el: Element) => ({
@@ -52,14 +53,26 @@ async function selectorFor(actor: any, target: any): Promise<string | undefined>
     const all = await actor.page.locator(v).elementHandles().catch(() => []);
     if (all.length === 1 && await all[0].evaluate((a: Element, b: Element) => a === b || a.contains(b) || b.contains(a), element)) return v;
   }
+  // Real copies: the agent has to say which one.
+  for (const s of plain) {
+    const all = await actor.page.locator(s).elementHandles().catch(() => []);
+    for (const [i, one] of all.entries()) if (await one.evaluate((a: Element, b: Element) => a === b, element)) return `${s} >> nth=${i}`;
+  }
   return undefined;
 }
 const CSS_escape = (s: string) => s.replace(/([^\w-])/g, "\\$1");
 
 const missing: string[] = [];
+/** What the app showed after the last save: its message, usually. */
+let shown: string[] = [];
 const perform = Actor.prototype.perform;
 Actor.prototype.perform = async function (this: any, step: any) {
-  const selector = step.target ? await selectorFor(this, step.target).catch(() => undefined) : undefined;
+  const start = this.page.url();
+  const found = step.target ? await this.locate(step.target).catch(() => undefined) : undefined;
+  // The core turned the pages of a list to find the row: an agent opens that page.
+  const turned = this.page.url();
+  if (turned !== start && found?.element) recorded.push({ step: { action: "goto", url: new URL(turned).pathname + new URL(turned).search }, from: start, sent: false });
+  const selector = found?.element ? await selectorFor(this, found).catch(() => undefined) : undefined;
   const result = await perform.call(this, step);
   if (result.status !== "done") return result;
   const sent = result.sent.some((s: any) => s.status !== undefined && s.status < 400);
@@ -69,6 +82,7 @@ Actor.prototype.perform = async function (this: any, step: any) {
     const action = step.do === "choose" ? "selectOption" : step.do;
     recorded.push({ step: { action, selector: selector ?? `text=${step.target.name}`, ...("value" in step ? { value: step.value } : {}) }, from: result.before.url, sent });
   }
+  if (sent) shown = result.appeared.filter((t: string) => /\p{L}{3}/u.test(t) && t.length < 90).slice(0, 3);
   return result;
 };
 
@@ -89,21 +103,52 @@ for (const r of recorded.slice(0, end)) {
   kept.push(r);
 }
 const steps = [{ action: "goto", url: "/" }, ...kept.map((r) => r.step)];
-const check = { action: "waitForSelector", selector: `text=${task.successText}`, timeoutMs: 5_000 };
+const wait = (selector: string) => ({ action: "waitForSelector", selector, timeoutMs: 5_000 });
+const texts = [...new Set([task.successText, ...shown])];
+const checks = [...texts.map((t) => wait(`text=${t}`)), ...texts.map((t) => wait(`text=${t} >> visible=true`)), wait(`:is(tr,li,p,h1,h2):has-text(${q(task.successText)}) >> visible=true`)];
 const expected = await expectedData(task);
-const replay = async (plan: unknown[]) => {
+// Plain Playwright is the referee: a plan that works here and fails in Ghostly is Ghostly's fault.
+const replay = async (plan: any[]) => {
   const fresh = await task.start(true);
-  const parsed = safeParseRunInput({ baseUrl: fresh.base, steps: plan, headless: true, defaultTimeoutMs: 10_000 });
-  if (!parsed.success) return { ok: false, dataOk: false, error: parsed.error.message };
-  const r: any = await runFlow(parsed.data, {});
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5_000);
+  page.on("dialog", (d) => void d.accept().catch(() => {}));
+  let index = -1;
+  let error: string | undefined;
+  for (const [i, s] of plan.entries()) try {
+    if (s.action === "goto") await page.goto(fresh.base + s.url);
+    else if (s.action === "fill") {
+      await page.fill(s.selector, s.value);
+      // Some search boxes only listen to the keyboard.
+      if (plan[i + 1]?.action === "click") await page.locator(s.selector).first().press("End").catch(() => {});
+    }
+    else if (s.action === "click") await page.click(s.selector);
+    else if (s.action === "selectOption") await page.selectOption(s.selector, s.value);
+    else if (s.action === "check") await page.check(s.selector);
+    else if (s.action === "uncheck") await page.uncheck(s.selector);
+    else if (s.action === "press") await page.keyboard.press(s.key);
+    else await page.waitForSelector(s.selector, { timeout: s.timeoutMs });
+  } catch (e) {
+    [index, error] = [i, String(e).split("\n")[0]!.slice(0, 300)];
+    break;
+  }
   const dataOk = sameData(await fresh.readData(), expected);
+  await browser.close();
   await fresh.close();
-  return { ok: r.ok, dataOk, error: r.steps?.find((s: any) => !s.ok)?.error?.slice(0, 300), index: r.steps?.findIndex((s: any) => !s.ok) };
+  return { ok: index < 0, dataOk, error, index };
 };
-let plan = [...steps, check];
+// The first check with which the plan works on the healthy app. A claim that is false on purpose must fail: that plan is kept as is.
+let plan: unknown[] = [...steps, checks[0]];
 let done = await replay(plan);
-let checked = done.ok;
-// A claim that is false on purpose must fail here: the plan is right, the claim is not.
-if (!done.ok && task.changes && done.index === plan.length - 1) { plan = steps; done = await replay(plan); }
+let checked = done.ok && done.dataOk;
+for (const check of task.changes && !checked && done.index !== undefined && (done.index === -1 || done.index === plan.length - 1) ? checks.slice(1) : []) {
+  const next = [...steps, check];
+  const result = await replay(next);
+  if (result.ok && result.dataOk) {
+    [plan, done, checked] = [next, result, true];
+    break;
+  }
+}
 print("RESULT " + JSON.stringify({ id: task.id, app: task.app, changes: task.changes, achievable: task.achievable, verdict: run.verdict, checked, missing, ...done, steps: plan }));
 process.exit(0);
