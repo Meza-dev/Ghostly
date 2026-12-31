@@ -12,7 +12,7 @@ import { sameSite } from "./network.js";
 import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeStep, EXPECT_SYSTEM_PROMPT, hidesValue, PLANNER_SYSTEM_PROMPT, readExpect, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
-import { checkExpectations, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, extras, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -565,6 +565,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }
+      const more = extras(changes, sent, mine, (name) => inGoal(goal, name) || expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v))));
+      for (const text of more.repeated) bad(text, true);
+      // Puede ser una consecuencia normal (las subtareas de lo que se borró): no se aprueba, pero tampoco se culpa a la app.
+      if (!after.some((v) => v.partial)) for (const name of more.alsoGone) bad(`también se quitó "${name}", que el objetivo no nombra`, false);
       // Lo que sale mientras solo se espera lo mandó la app por su cuenta: renovar la sesión, avisar que sigue ahí.
       const accepted = results.some((r) => r.step.do !== "see" && !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
       if (accepted && already) {

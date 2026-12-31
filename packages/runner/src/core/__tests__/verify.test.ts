@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -127,5 +127,28 @@ describe("sentAgain", () => {
     const first = at(0, add, { Product: ["", "Mouse"], Note: ["", "Gift"], Price: ["", "29.90"] });
     expect(sentAgain([...first, ...at(1, edit, { Note: ["", "Gift"] })])).toMatchObject([{ kept: "" }]);
     expect(sentAgain([...first, ...at(1, edit, { Price: ["29", "29.90"] })])).toMatchObject([{ kept: "29" }]);
+  });
+});
+
+describe("extras", () => {
+  const clicked = (row?: string): StepResult => ({ step: { do: "click", target: { name: "Delete" } }, control: { id: 1, kind: "button", name: "Delete", ...(row ? { row } : {}) } }) as unknown as StepResult;
+  const asked = (name: string) => name === "Tape";
+  const pipe = ["Pipe", "$9", "1"];
+  it("cuenta los registros iguales contra las veces que se enviaron", () => {
+    const twice = diffViews(view([hammer]), view([hammer, pipe, pipe]));
+    expect(extras(twice, sent({ Name: "Pipe" }), [], asked).repeated).toEqual(['"Pipe" quedó 2 veces y se envió 1']);
+    const again = [...sent({ Name: "Pipe" }), ...sent({ Name: "Pipe" }).map((s) => ({ ...s, group: 1 }))];
+    expect(extras(twice, again, [], asked).repeated).toEqual([]);
+    expect(extras(twice, [], [], asked).repeated).toEqual([]);
+  });
+  it("no toma como repetida la misma fila en dos listas de la pantalla", () => {
+    const two = (...rows: string[][]) => view([], { lists: [{ columns: ["Name", "Price", "Stock"], rows }, { columns: ["Name", "Price", "Stock"], rows }] });
+    expect(extras(diffViews(two(hammer), two(hammer, pipe)), sent({ Name: "Pipe" }), [], asked).repeated).toEqual([]);
+  });
+  it("avisa la fila que se fue junto con la que se tocó, salvo que el objetivo la nombre o se haya borrado todo", () => {
+    const gone = diffViews(view([hammer, tape, pipe]), view([pipe]));
+    expect(extras(gone, [], [clicked("Tape | $6.25 | 120")], asked).alsoGone).toEqual(["Hammer"]);
+    expect(extras(gone, [], [clicked("Tape | $6.25 | 120")], () => true).alsoGone).toEqual([]);
+    expect(extras(gone, [], [clicked()], asked).alsoGone).toEqual([]);
   });
 });

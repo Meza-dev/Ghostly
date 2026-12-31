@@ -175,7 +175,7 @@ Cómo revisar:
 2. Un mensaje de éxito no prueba nada si los datos no cambiaron como se pidió.
 3. Mirá también lo que NO se pidió: registros borrados de más, duplicados, u otros campos que cambiaron. Los efectos normales de la acción (un estado inicial, un total, el stock que baja al pedir) están bien.
 4. Si el objetivo solo pide revisar un dato, compará el dato con lo que se ve, y confirmá que no se cambió nada.
-5. Que una fila se vea en otra página o en otro orden no es un problema.
+5. Que una fila se vea en otra página o en otro orden no es un problema. CAMBIOS EN LOS DATOS ya leyó todas las páginas de cada lista: una fila que figura como quitada no está en ninguna, y una que figura agregada dos veces quedó dos veces.
 
 "summary": una o dos frases simples para el usuario, sin términos técnicos: qué se probó y qué pasó. "reason": la evidencia concreta.`;
 

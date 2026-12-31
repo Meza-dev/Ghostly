@@ -176,6 +176,26 @@ export function describeChange(c: Change): string {
   return `[${c.view}] Se ${c.kind === "added" ? "agregó" : "quitó"}: ${labelled(c.columns, c.row)}`;
 }
 
+/**
+ * Lo que la app hizo de más y se puede contar: registros iguales que se enviaron una sola vez, y filas que se
+ * fueron junto con la que se tocó. Las filas de una misma lista comparten el mismo objeto `columns`.
+ */
+export function extras(changes: Change[], sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): { repeated: string[]; alsoGone: string[] } {
+  const rows = (kind: "added" | "removed") => changes.flatMap((c) => (c.kind === kind ? [{ list: c.columns, row: c.row, text: rowText(c.row), name: first(c.row) ?? "" }] : []));
+  const repeated = new Set<string>();
+  const added = rows("added");
+  for (const r of added) {
+    const copies = added.filter((x) => x.list === r.list && x.text === r.text).length;
+    const times = new Set(sent.filter((s) => s.delivered && !s.mark && /\p{L}{3}/u.test(s.value) && shows(r.text, s.value)).map((s) => s.group)).size;
+    if (times > 0 && copies > times) repeated.add(`"${r.name}" quedó ${copies} veces y se envió ${times}`);
+  }
+  // Solo si se actuó sobre una fila: "borrar todo" también quita varias, y es lo que se pidió.
+  const touched = (name: string) => name !== "" && results.some((r) => (r.step.do === "click" || r.step.do === "check") && r.control?.row !== undefined && shows(r.control.row, name));
+  const removed = rows("removed");
+  const alsoGone = removed.filter((r) => !touched(r.name) && !asked(r.name) && removed.some((x) => x.list === r.list && touched(x.name))).map((r) => r.name);
+  return { repeated: [...repeated], alsoGone: [...new Set(alsoGone)] };
+}
+
 /** Los números que se leen en un texto, en formato 1,234.50 o 1.234,50. */
 function numbersIn(text: string): number[] {
   return (text.match(/\d[\d.,]*/g) ?? []).flatMap((raw) => {
