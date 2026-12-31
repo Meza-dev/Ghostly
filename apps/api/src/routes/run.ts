@@ -1,5 +1,6 @@
 import {
   qualifiesForMemoryPersistence,
+  redactSecretValues,
   runAssistedFlow,
   runCoreFlow,
   runFlow,
@@ -695,6 +696,9 @@ runRouter.post("/run", async (c) => {
           status: "fail",
           durationMs: Date.now() - new Date(startedAt).getTime(),
           steps: [],
+          // Sin esto, quien lee la corrida solo ve "fail" y cero pasos.
+          ...(controller.signal.aborted ? {} : { verdict: "inconclusive-environment" as const, stopReason: "run-crashed" }),
+          verdictReason: redactSecretValues(message.split("\n")[0] ?? message).slice(0, 500),
         });
       } catch {
         // ignore

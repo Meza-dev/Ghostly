@@ -157,3 +157,10 @@ it.each([
   await start({ memoryMode: "adaptive" });
   expect(mocks.deleteCoreRecipe).toHaveBeenCalledTimes(times);
 });
+
+it("una corrida que se cae antes de empezar guarda el motivo", async () => {
+  mocks.config.assistCore = "v3";
+  mocks.runCoreFlow.mockRejectedValue(new Error("browser missing\nlong help"));
+  await start({ isFullPlan: true });
+  expect(mocks.finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ status: "fail", verdict: "inconclusive-environment", verdictReason: "browser missing" }));
+});

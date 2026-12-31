@@ -161,3 +161,11 @@ it("la repetición simple también elige en listas y marca casillas", { timeout:
   expect(result.ok).toBe(true);
   expect(rows).toContainEqual(["Ana Gomez", "Lima"]);
 });
+
+it("un pedido que la app manda sola mientras se espera no cuenta como un envío", { timeout: 40_000 }, async () => {
+  const { page } = customers('<p id="n"></p><script>setTimeout(()=>{fetch("/ping",{method:"PUT"});n.textContent="Ready"},900)</script>');
+  const app = await serve(page);
+  const { result } = await run(app.url, [PLAN[0], { action: "waitForSelector", selector: "text=Ready" }]);
+  app.close();
+  expect(result).toMatchObject({ ok: true });
+});

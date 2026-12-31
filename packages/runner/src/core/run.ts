@@ -539,7 +539,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }
-      const accepted = results.some((r) => !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
+      // Lo que sale mientras solo se espera lo mandó la app por su cuenta: renovar la sesión, avisar que sigue ahí.
+      const accepted = results.some((r) => r.step.do !== "see" && !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
       if (accepted && already) {
         // Volver a guardar lo mismo y perder el envío se ven igual: no se aprueba ni se culpa a la app.
         const text = "el formulario ya traía esos mismos valores y los datos no cambiaron: no se puede saber si se guardó";
