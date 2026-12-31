@@ -82,7 +82,7 @@ if (process.env.EVAL_CORE === "v3") try {
   error = e instanceof Error ? e.message : String(e);
 }
 const seconds = Math.round((Date.now() - start) / 100) / 10;
-const data = app.readData();
+const data = await app.readData();
 const dataOk = sameData(data, expected);
 const outage = run?.stopReason === "ai-provider-failed" || (!run && !calls.some((c) => c.ms !== undefined));
 print("RESULT " + JSON.stringify({

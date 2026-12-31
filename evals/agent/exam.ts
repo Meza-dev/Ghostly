@@ -1,11 +1,13 @@
 // One list with the tasks of every app, and one way to start, solve and read any of them.
+import { startGitea } from "./apps/gitea.js";
 import { startPlayground } from "./apps/playground.js";
 import { startStockroom } from "./apps/stockroom.js";
+import { giteaTasks } from "./gitea-tasks.js";
 import { stockroomTasks } from "./stockroom-tasks.js";
 import { successText, tasks as playgroundTasks } from "./tasks.js";
 
 export type RunningApp = { base: string; close: () => Promise<unknown>; readData: () => unknown; solve: () => Promise<void>; configTouched: () => boolean };
-export type ExamTask = { id: string; app: "playground" | "stockroom"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
+export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
 
 export const exam: ExamTask[] = [
   ...playgroundTasks.map((t): ExamTask => ({
@@ -21,13 +23,19 @@ export const exam: ExamTask[] = [
       return { ...app, solve: () => app.solve(t.posts), configTouched: () => false };
     },
   })),
+  // Only when its folder is given: it needs a binary that is not part of this repository.
+  ...(process.env.EVAL_GITEA ? giteaTasks : []).map((t): ExamTask => ({
+    id: t.id, app: "gitea", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
+    achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
+    start: async (healthy) => { const app = await startGitea(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
+  })),
 ];
 
 export const sameData = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 export async function expectedData(task: ExamTask) {
   const app = await task.start(true);
   await app.solve();
-  const data = app.readData();
+  const data = await app.readData();
   await app.close();
   return data;
 }
