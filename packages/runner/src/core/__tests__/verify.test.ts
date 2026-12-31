@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
+import { sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -92,5 +92,21 @@ describe("checkExpectations", () => {
     const expected = [{ kind: "modified" as const, values: ["Hose", "19"] }];
     expect(checkExpectations(expected, order, [], screen)[0]?.result).toBe("unmet");
     expect(checkExpectations(expected, order, [], screen, ["19"])[0]?.result).toBe("partial");
+  });
+});
+
+describe("sentAgain", () => {
+  const by = (url: string, controls: Record<string, string>) => ({ before: { ...screen, url, controls: Object.entries(controls).map(([name, value], id) => ({ id, kind: "field", name, value })) } }) as unknown as StepResult;
+  const at = (group: number, form: StepResult, o: Record<string, [string, string]>): SentValue[] => Object.entries(o).map(([field, [previous, value]]) => ({ field, value, previous, group, delivered: true, by: form }));
+  const add = by("http://x/orders", {});
+  it("dos altas que comparten un dato no son una corrección", () => {
+    const orders = [...at(0, add, { Customer: ["Choose…", "Carlos"], Product: ["", "Mouse"] }), ...at(1, add, { Customer: ["Choose…", "Carlos"], Product: ["", "Headset"] })];
+    expect(sentAgain(orders)).toEqual([]);
+  });
+  it("volver a cargar en la ficha lo que la app guardó mal o perdió, sí", () => {
+    const edit = by("http://x/orders/1", { Product: "Mouse", Note: "Gift" });
+    const first = at(0, add, { Product: ["", "Mouse"], Note: ["", "Gift"], Price: ["", "29.90"] });
+    expect(sentAgain([...first, ...at(1, edit, { Note: ["", "Gift"] })])).toMatchObject([{ kept: "" }]);
+    expect(sentAgain([...first, ...at(1, edit, { Price: ["29", "29.90"] })])).toMatchObject([{ kept: "29" }]);
   });
 });

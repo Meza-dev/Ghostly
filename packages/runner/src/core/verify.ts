@@ -262,12 +262,15 @@ export const viewTexts = (v: View): string[] => [...v.lists.flatMap((l) => l.row
 export function sentAgain(sent: SentValue[]): Array<{ first: SentValue; kept: string }> {
   return sent.flatMap((s) => {
     const form = s.by?.before;
-    if (s.mark || !s.delivered || s.previous === "" || shows(s.previous, s.value) || !form) return [];
+    if (s.mark || !s.delivered || shows(s.previous, s.value) || !form) return [];
+    /** Lo que ese campo traía al abrir el formulario, antes de que Ghostly lo tocara. */
+    const arrived = (field: string) => sent.find((o) => o.group === s.group && o.field === field)?.previous ?? form.controls.find((c) => c.name === field)?.value ?? "";
     const first = sent.find((o) => {
       if (o.group >= s.group || o.field !== s.field || !o.delivered || plain(o.value) !== plain(s.value)) return false;
-      // El mismo registro: otra vez su ficha, o un formulario que trae cargado otro dato de aquel envío.
-      const mates = sent.filter((m) => m.group === o.group && m !== o && !m.mark && /\p{L}{3}/u.test(m.value));
-      return o.by?.before.url === form.url || mates.some((m) => form.controls.some((c) => c.name === m.field && plain(c.value ?? "") === plain(m.value)));
+      // El mismo registro: el formulario ya venía con otro dato de aquel envío, o es la misma ficha con un valor nuevo.
+      const mates = sent.filter((m) => m.group === o.group && m !== o && !m.mark && plain(m.value) !== plain(m.previous) && /\p{L}{3}/u.test(m.value));
+      const changed = s.previous !== "" && plain(s.previous) !== plain(o.previous) && o.by?.before.url === form.url;
+      return changed || mates.some((m) => plain(arrived(m.field)) === plain(m.value));
     });
     return first ? [{ first, kept: s.previous }] : [];
   });

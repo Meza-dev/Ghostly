@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "city-first" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -34,6 +34,18 @@ beforeAll(async () => {
       }
       // Dos páginas que se enlazan y nunca se ven iguales: muestran cuántas veces se abrieron.
       if (mode === "clock") return page(`<p>Opened ${(saves += 1)} times</p><a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
+      // Pierde la ciudad al dar de alta y la guarda al editar.
+      if (mode === "city-first") {
+        const form = (name: string, at: string, button: string) => `<form method="post"><label>Name <input name="name" value="${name}"></label><label>City <input name="city" value="${at}"></label><button>${button}</button></form>`;
+        if (req.method === "POST") {
+          const sent = new URLSearchParams(body);
+          if (req.url === "/people") people.push(sent.get("name") ?? "");
+          city = req.url === "/people" ? "" : (sent.get("city") ?? "");
+          return go("/people");
+        }
+        if (req.url === "/people/3") return page(form(people[2] ?? "", city, "Save"));
+        return page(`<table><tr><th>Name</th><th>City</th><th></th></tr>${people.map((p, i) => `<tr><td>${p}</td><td>${i === 2 ? city : "Jujuy"}</td><td><a href="/people/${i + 1}">Edit</a></td></tr>`).join("")}</table>${form("", "", "Add")}`);
+      }
       if (mode === "short") {
         // Corta el nombre al dar de alta, pero no al editar.
         if (req.method === "POST") {
@@ -157,6 +169,15 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const fix = { steps: [{ do: "fill", on: { name: "Name" }, value: "Zoey" }, { do: "click", on: { name: "Save" } }], more: false, expect: [{ kind: "added", values: ["Zoey"] }] };
     const { result, prompts } = await run({ planner: [login, create, open, fix], judge: [ok] }, "add Zoey from Salta");
     expect(prompts.at(-1)).toContain('la app guardó "Zoe" y hubo que corregirlo');
+    expect(result.verdict).toBe("fail-app-bug");
+  });
+  it("si la app perdió un dato y la segunda vuelta lo repone, la falla no se tapa", async () => {
+    mode = "city-first";
+    const create = { steps: [{ do: "fill", on: { name: "Name" }, value: "Zoe" }, { do: "fill", on: { name: "City" }, value: "Salta" }, { do: "click", on: { name: "Add" } }], more: false, expect: [{ kind: "added", values: ["Zoe", "Salta"] }] };
+    const open = { steps: [{ do: "click", on: { name: "Edit", row: "Zoe" } }], more: true };
+    const fix = { steps: [{ do: "fill", on: { name: "City" }, value: "Salta" }, { do: "click", on: { name: "Save" } }], more: false };
+    const { result } = await run({ planner: [login, create, open, fix], judge: [{ ...ok, verdict: "missing" }, ok] }, "add Zoe from Salta");
+    expect(city).toBe("Salta");
     expect(result.verdict).toBe("fail-app-bug");
   });
   it("un registro que dejó su lista se busca primero por su propio enlace, sin consultar a la IA", async () => {

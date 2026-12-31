@@ -235,7 +235,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         // Dar vueltas entre las mismas pantallas no avanza: se le avisa una vez, y a la segunda se termina.
         const walk = `${screenKey(screen)}${JSON.stringify(next.steps)}`;
         // Ir de una página a otra y volver es una vuelta aunque la página haya cambiado algún texto.
-        const trip = `${screen.url} ${JSON.stringify(next.steps)}`;
+        const trip = `${screen.url} ${next.steps.map((s) => describeStep(s, false)).join(", ")}`;
         const from = screen.url;
         if (next.steps.length > 0 && (walked.has(walk) || walked.has(trip))) {
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
@@ -360,7 +360,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return { found, placed };
     };
 
-    type Facts = { changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
+    type Facts = { unseen: string[]; changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
+    /** Lo que ya se había hecho y no quedó, según la revisión anterior: si hay que repetirlo, la falla no se tapa. */
+    let lost: string[] = [];
+    let retryFrom = 0;
+    const entered = (r: StepResult, value: string) =>
+      r.status === "done" && r.control?.kind !== "link" && ("value" in r.step ? plain(r.step.value ?? "") === plain(value) : "target" in r.step && r.step.target !== undefined && plain(r.step.target.name) === plain(value));
+    const acceptedAfter = (at: number) => results.slice(at).some((r) => r.sent.some((s) => s.status !== undefined && s.status < 400));
     const verify = async (): Promise<Facts> => {
       const pairs = await Promise.all(Array.from(before, async ([key, b]) => ({ key, from: await b.view, to: await readView(ctx, b.url, input.baseUrl) })));
       for (const p of pairs) {
@@ -381,9 +387,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const mine = results.filter((r) => !lookSteps.has(r));
       const sent = sentValues(mine);
       const values = checkValues(sent, changes, after, mine);
-      for (const { first, kept } of sentAgain(sent)) bad(`se envió "${first.field}" = "${first.value}", la app guardó "${kept}" y hubo que corregirlo con otro envío`, true);
+      for (const { first, kept } of sentAgain(sent)) bad(`se envió "${first.field}" = "${first.value}", ${kept ? `la app guardó "${kept}"` : "la app no lo guardó"} y hubo que corregirlo con otro envío`, true);
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
       const asked = (v: ValueCheck) => (v.mark ? plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
+      for (const value of lost) {
+        const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
+        if (again) bad(`se puso "${value}", la app aceptó el envío y no quedó; hubo que ponerlo otra vez`, "value" in again.step);
+      }
       const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
       const already = changes.length === 0 && sameAsBefore(mine, values);
@@ -432,7 +442,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
       if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });
       emit("victory_check", { horizon: 0, configured: expect.length > 0, met: problems.length === 0, checks, changes: changes.map(describeChange) });
-      return { changes, checks, problems, after };
+      const unseen = [...values.filter((v) => !v.mark && (v.result === "not-shown" || v.result === "different") && !shown.has(v)).map((v) => v.value), ...expected.flatMap((e) => (e.result === "met" ? [] : e.unseen.filter((v) => v !== e.values[0])))];
+      return { unseen, changes, checks, problems, after };
     };
 
     const review = async (facts: Facts, stopped: string): Promise<Review | undefined> => {
@@ -471,6 +482,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const problems = facts.problems.map((p) => p.text).join("; ");
       if (final?.verdict === "missing" && round === 0 && !limit && !blocked && callsLeft() > 1) {
         why = `La revisión final dice que falta: ${final.reason || final.summary}. Hacé solo lo que falta, sin repetir lo que ya quedó hecho.`;
+        lost = [...new Set(facts.unseen)].filter((v) => results.some((r, i) => !lookSteps.has(r) && entered(r, v) && acceptedAfter(i)));
+        retryFrom = results.length;
         screen = await actor.look();
         continue;
       }
