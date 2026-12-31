@@ -202,3 +202,13 @@ Dos aprobaciones falsas encontradas y cerradas con reglas de código (`4d889f7`)
 Probado también desde la web de Ghostly, de punta a punta. "Reejecutar" usaba el motor anterior; ahora usa el nuevo (`04a5cd9`). Como las contraseñas se guardan tapadas, abre el formulario para volver a escribirlas.
 
 Límite conocido: repetir una edición cuando el dato ya tiene ese valor queda "sin comprobar", porque guardar lo mismo y perder el envío se ven igual.
+
+**Examen final** (`2889d57`, cuatro apps, 122 corridas): 86 de 87 posibles bien hechas y aprobadas; 0 aprobaciones falsas en 35. La que faltó fue una demora de la IA, informada como problema de entorno. Mediana 13 s y US$0,0008 por corrida.
+
+Tres exámenes completos anteriores encontraron una aprobación falsa cada uno en los dos primeros y ninguna en el tercero. Reglas que se agregaron:
+- `e0cdf64`: si un dato que la app aceptó no quedó y hubo que ponerlo otra vez, no se aprueba.
+- `539da4e`: si un registro quedó repetido o desapareció y hubo que borrarlo o cargarlo de nuevo, no se aprueba.
+- `bbcbed8`, `0ca57a1`: un nombre pedido después de otro paso es el del control que aparece, no el que ya estaba; y un botón que cambia de nombre no es uno nuevo. La primera versión de esta regla cerró una incidencia que nadie pidió cerrar.
+- `2889d57`: en cada pantalla se le dice a la IA qué probó desde ahí; se le avisa antes de cortar una vuelta.
+
+Falta: revisión nativa y el visto bueno del usuario para encenderlo (T11).
