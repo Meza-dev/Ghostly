@@ -79,6 +79,17 @@ describe("findControl", () => {
     expect(findControl(after, luis)).toMatchObject({ control: { id: 3, row: "Luis" } });
   });
 
+  it("el número que elige la IA siempre lleva a ese control, aunque otros se llamen igual", async () => {
+    const s = await show(`<div><a href="/2">House</a></div><section aria-label="Top" role="region"><a href="/9">House</a></section><ul><li><a href="/2">House</a> <a href="/t1">Paint</a></li><li><a href="/2">House</a> <a href="/t2">Paint</a></li></ul>`);
+    expect(s.controls.filter((c) => c.name === "House")).toHaveLength(4);
+    for (const c of s.controls) expect(findControl(s, targetOf(s, c))).toEqual({ control: c });
+    expect(targetOf(s, s.controls[0]!)).toMatchObject({ loose: true });
+  });
+  it("lee como texto un editor que está en modo lectura", async () => {
+    const s = await show(`<div role="textbox" contenteditable="false" aria-label="Editor"><p>Ask Tom first</p></div><div role="textbox" contenteditable="true" aria-label="Comment">draft</div>`);
+    expect(names(s)).toEqual(["field:Comment"]);
+    expect(s.text).toEqual(["Ask Tom first"]);
+  });
   it("encuentra la fila aunque se haya marcado o desmarcado su casilla", async () => {
     const screen = { url: "", title: "", headings: [], lists: [], text: [], covered: false, controls: [{ id: 1, kind: "link" as const, name: "Abrir", row: "[ ] | Ana | 3" }] };
     expect(findControl(screen, { name: "Abrir", row: "[x] | Ana | 3" })).toHaveProperty("control");

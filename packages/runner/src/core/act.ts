@@ -46,6 +46,18 @@ export const screenKey = (s: Screen): string => JSON.stringify([s.url, s.heading
 const looksOf = (element: ElementHandle<Element>): Promise<string> =>
   element.evaluate((el) => (el.isConnected ? el.outerHTML.replace(/\s(tabindex|aria-activedescendant)="[^"]*"/g, "").replace(/\b[\w-]*(focus|hover|ripple)[\w-]*\b/gi, "") : "")).catch(() => "");
 
+/** Escribe como una persona: la última letra va por teclado, porque hay buscadores que reaccionan al soltar la tecla. */
+async function type(page: Page, element: ElementHandle<Element>, control: Control, value: string, timeout: number): Promise<void> {
+  const letters = Array.from(value);
+  const last = letters.pop();
+  if (control.format || !last || /\s/.test(last)) return element.fill(value, { timeout });
+  const flat = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+  await element.fill(letters.join(""), { timeout });
+  await page.keyboard.type(last);
+  const now = await element.evaluate((el) => (el as HTMLInputElement).value ?? el.textContent).catch(() => value);
+  if (flat(now) !== flat(value)) await element.fill(value, { timeout });
+}
+
 /** Los campos por los que el navegador no dejó enviar el formulario: lo avisa en un globo que no está en la página. */
 const invalidFields = (page: Page): Promise<string[]> =>
   page.evaluate(() => {
@@ -157,9 +169,8 @@ export class Actor {
         const usable = await element.isEnabled().catch(() => true);
         const act = async (): Promise<void> => {
           if (step.do === "click") await element.click({ timeout });
-          else if (step.do === "fill") {
-            await element.fill(step.value, { timeout });
-          } else if (step.do === "choose") {
+          else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
+          else if (step.do === "choose") {
             const label = control?.options?.find((o) => o === step.value) ?? control?.options?.find((o) => plain(o) === plain(step.value)) ?? step.value;
             await element.selectOption({ label }, { timeout: 2_000 });
           } else {

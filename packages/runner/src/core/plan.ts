@@ -22,7 +22,7 @@ Reglas:
 3. Usá los datos del objetivo tal cual. No toques los campos que el objetivo no menciona, salvo uno marcado "(obligatorio)" sin el que no se puede enviar: ahí poné un valor simple y válido.
 4. Mirá los pasos ya hechos: no repitas lo que ya quedó hecho, salvo que el objetivo pida hacerlo más de una vez.
 5. No agregues pasos para comprobar si se guardó: eso lo hace el programa. Si el objetivo pide revisar un dato, llegá hasta la pantalla donde se ve y terminá sin tocar nada.
-6. Antes de borrar o cambiar algo, asegurate de que sea exactamente lo que pide el objetivo.
+6. Antes de borrar o cambiar algo, asegurate de que sea exactamente lo que pide el objetivo. Si nombra algo que ya existe (una etiqueta, un cliente), elegí el existente: no crees otro igual.
 7. "blocked": solo si el objetivo es imposible en esta app; explicá por qué. Si no, "".
 
 "expect": lo que tiene que verse en los datos de la app cuando TODO el objetivo esté cumplido. Una entrada por registro:

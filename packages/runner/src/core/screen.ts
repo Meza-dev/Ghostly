@@ -19,8 +19,11 @@ export type Screen = {
   covered: boolean;
 };
 
-/** Identifica un control entre dos lecturas de la pantalla, aunque la página lo haya vuelto a dibujar. */
-export type Target = { kind?: Control["kind"]; name: string; row?: string; place?: string; testId?: string; nth?: number };
+/**
+ * Identifica un control entre dos lecturas de la pantalla, aunque la página lo haya vuelto a dibujar.
+ * `loose`: el que no está en ninguna fila, cuando en las filas hay otros que se llaman igual.
+ */
+export type Target = { kind?: Control["kind"]; name: string; row?: string; loose?: true; place?: string; testId?: string; nth?: number };
 
 type Reading = { screen: Screen; elementOf: (control: Control) => Promise<ElementHandle<Element>> };
 
@@ -66,9 +69,11 @@ export const plain = (text: string): string =>
 
 export function targetOf(screen: Screen, control: Control): Target {
   const { kind, name, row, place, testId } = control;
-  const twins = screen.controls.filter((c) => c.kind === kind && c.name === name && c.row === row && c.place === place);
-  const nth = twins.indexOf(control);
-  return { kind, name, ...(row ? { row } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}), ...(twins.length > 1 ? { nth } : {}) };
+  const loose = row === undefined && screen.controls.some((c) => c.row !== undefined && c.kind === kind && plain(c.name) === plain(name));
+  const target: Target = { kind, name, ...(row ? { row } : {}), ...(loose ? { loose } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}) };
+  const match = findControl(screen, target);
+  // Todavía hay otro igual: queda su lugar entre los candidatos.
+  return "problem" in match && match.candidates.includes(control) ? { ...target, nth: match.candidates.indexOf(control) } : target;
 }
 
 /** El texto de una fila sin el estado de sus casillas: marcarla no la convierte en otra. */
@@ -84,6 +89,7 @@ export function findControl(screen: Screen, target: Target): Match {
   const byTestId = target.testId ? pool.filter((c) => c.testId === target.testId) : [];
   if (byTestId.length === 1 && byTestId[0]) return { control: byTestId[0] };
   if (row) pool = pool.filter((c) => c.row && ` ${rowName(c.row)} `.includes(` ${row} `));
+  if (target.loose) pool = pool.filter((c) => c.row === undefined);
   const exact = pool.filter((c) => c.name === target.name);
   let found = exact.length > 0 ? exact : pool.filter((c) => plain(c.name) === name);
   if (found.length === 0 && name) found = pool.filter((c) => ` ${plain(c.name)} `.includes(` ${name} `));

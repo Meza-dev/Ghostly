@@ -290,7 +290,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         for (const { e } of screen.url === home ? [] : moved) {
           const row = lines.find((t) => shows(t, e.values[0] ?? ""));
-          if (row) placed.set(e, row);
+          const unseen = e.values.filter((v) => !lines.some((t) => shows(t, v)));
+          if (row) placed.set(e, `${row}${unseen.length > 0 ? `. Ahí no se ve ${unseen.map((u) => `"${u}"`).join(", ")}` : ""}`);
         }
       };
       const go = async (steps: CoreStep[]) => {

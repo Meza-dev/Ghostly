@@ -13,7 +13,7 @@ const MAX_STEPS = 80;
 const text = z.string().min(1).max(2_000);
 const target = z.object({
   kind: z.enum(["button", "link", "field", "select", "check", "radio", "file"]).optional(),
-  name: z.string().max(2_000), row: text.optional(), place: text.optional(), testId: text.optional(),
+  name: z.string().max(2_000), row: text.optional(), loose: z.literal(true).optional(), place: text.optional(), testId: text.optional(),
 }).strict();
 const step = z.union([
   z.object({ do: z.enum(["click", "check", "uncheck"]), target }).strict(),

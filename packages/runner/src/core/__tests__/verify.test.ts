@@ -23,6 +23,11 @@ describe("diffViews", () => {
     ]);
     expect(diffViews(view([hammer, tape]), view([tape, hammer]))).toEqual([]);
   });
+  it("reconoce cada lista aunque aparezca otra antes", () => {
+    const list = (...rows: string[]) => ({ columns: [], rows: rows.map((r) => [r, "House"]) });
+    const [a, b] = [list("Fix the tap", "Paint"), list("Fix the tap", "Paint", "Clean")];
+    expect(diffViews(view([], { lists: [a] }), view([], { lists: [list("Garden"), b] })).map(describeChange)).toEqual(["[/products] Se agregó: Clean | House", "[/products] Se agregó: Garden | House"]);
+  });
   it("no confunde filas nuevas con las que ya estaban, aunque todas empiecen con una casilla", () => {
     const row = (title: string, age: string) => ["[ ]", title, "opened by", age, "demo"];
     const changes = diffViews(view([row("Dark mode", "1 minute ago"), row("Login", "1 minute ago")]), view([row("Wishlist", "now"), row("Dark mode", "2 minutes ago"), row("Login", "2 minutes ago")]));

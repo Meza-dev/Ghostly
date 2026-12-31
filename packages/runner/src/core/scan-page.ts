@@ -63,6 +63,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const kindOf = (el: Element): RawControl["kind"] | undefined => {
     const t = tag(el);
     const r = role(el);
+    // Un editor en modo lectura es texto guardado, no un campo.
+    if (el.getAttribute("contenteditable") === "false" && t !== "input") return undefined;
     if (t === "input") {
       const type = (el as HTMLInputElement).type;
       if (type === "hidden") return undefined;

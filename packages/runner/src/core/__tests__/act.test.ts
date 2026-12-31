@@ -84,6 +84,18 @@ describe("Actor", () => {
     expect(result.before.controls.map((c) => c.needed ?? false)).toEqual([false, true, false]);
   });
 
+  it("escribe con teclado: ve las sugerencias que aparecen al soltar la tecla, y deja el valor completo en cualquier campo", async () => {
+    const a = await open(`<label>Label <input id="q" onkeyup="out.innerHTML='<button>urgent (existing)</button>'"></label><div id="out"></div>`);
+    const typed = await a.perform({ do: "fill", target: { name: "Label" }, value: "urgent" });
+    expect(typed.after.controls.map((c) => c.name)).toEqual(["Label", "urgent (existing)"]);
+    const b = await open(`<label>Notes <textarea></textarea></label><div contenteditable="true" aria-label="Body" style="height:20px"></div><label>Day <input type="date"></label><label>Code <input oninput="if(this.value.length>2)document.getElementById('x').focus()"></label><input id="x" aria-label="Other">`);
+    for (const [name, value] of [["Notes", "One\ntwo!"], ["Body", "Hi there."], ["Day", "2026-12-31"], ["Code", "ABCD"]] as const) {
+      const r = await b.perform({ do: "fill", target: { name }, value });
+      expect(r.status).toBe("done");
+      expect(r.after.controls.find((c) => c.name === name)?.value).toBe(value.replace("\n", " "));
+    }
+  });
+
   it("informa un clic sin efecto después de un segundo intento", async () => {
     const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
     expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });

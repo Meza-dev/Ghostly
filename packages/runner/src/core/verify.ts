@@ -113,14 +113,28 @@ const alike = (a: string[], b: string[]) => a.filter((v, i) => v && v === b[i]).
 /** Lo que nombra a una fila: su primer dato, sin contar la casilla para elegirla. */
 const first = (row: string[]) => row.find((v) => v && !/^\[[x ]\]$/.test(v));
 
+/** Qué lista de antes es cada una de después. Manda lo que tienen en común: el orden cambia si aparece otra lista. */
+function pairLists(before: View["lists"], after: View["lists"]): Array<[View["lists"][number] | undefined, View["lists"][number] | undefined]> {
+  const common = after.flatMap((b) => before.filter((a) => a.columns.join("|") === b.columns.join("|")).map((a) => {
+    const rows = new Set(a.rows.map(rowText));
+    return { a, b, score: b.rows.filter((r) => rows.has(rowText(r))).length };
+  }));
+  const left = new Set([...before, ...after]);
+  const pairs: ReturnType<typeof pairLists> = [];
+  for (const { a, b } of common.sort((x, y) => y.score - x.score)) {
+    if (!left.has(a) || !left.has(b)) continue;
+    left.delete(a);
+    left.delete(b);
+    pairs.push([a, b]);
+  }
+  return [...pairs, ...before.filter((a) => left.has(a)).map((a): [typeof a, undefined] => [a, undefined]), ...after.filter((b) => left.has(b)).map((b): [undefined, typeof b] => [undefined, b])];
+}
+
 /** Todo lo que cambió entre las dos lecturas, lo haya pedido alguien o no. */
 export function diffViews(before: View, after: View): Change[] {
   const out: Change[] = [];
   const view = after.key;
-  const ids = new Set([...before.lists.map(listId), ...after.lists.map(listId)]);
-  for (const id of ids) {
-    const a = before.lists.find((l, i) => listId(l, i) === id);
-    const b = after.lists.find((l, i) => listId(l, i) === id);
+  for (const [a, b] of pairLists(before.lists, after.lists)) {
     const columns = (b ?? a)?.columns ?? [];
     const removed = [...(a?.rows ?? [])];
     const added: string[][] = [];
