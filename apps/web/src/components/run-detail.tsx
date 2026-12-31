@@ -6,11 +6,12 @@ import { useLanguage } from "../context/language-context";
 import { useRunStream } from "../hooks/use-run-stream";
 import { apiFetch, getToken } from "../lib/api";
 import { artifactUrl as buildArtifactUrl } from "../lib/artifact-url";
-import { appendInstructionsToGoal, buildOverriddenSteps, deriveEditableFillFields } from "../lib/rerun-fields";
+import { appendInstructionsToGoal, buildOverriddenSteps, deriveEditableFillFields, hasHiddenValue, ranOnCoreV3, type RunDraft } from "../lib/rerun-fields";
 import { loadUiPrefs } from "../lib/ui-prefs";
 import { getUserGroupMeta, getUserVerdictGroup } from "../lib/verdict";
 import { AddInstructionsModal } from "./add-instructions-modal";
 import type { AssistEvent } from "./assist-timeline";
+import { NewRunModal } from "./new-run-modal";
 import { RerunDataModal } from "./rerun-data-modal";
 import { RerunSplitButton } from "./rerun-split-button";
 import { VerdictWhyPanel } from "./verdict-why-panel";
@@ -176,6 +177,7 @@ export function RunDetail() {
   const [copiedPlan, setCopiedPlan] = useState(false);
   const [dataModalOpen, setDataModalOpen] = useState(false);
   const [instructionsModalOpen, setInstructionsModalOpen] = useState(false);
+  const [draft, setDraft] = useState<RunDraft | null>(null);
 
   const fetchRun = async () => {
     if (!id) return;
@@ -257,6 +259,12 @@ export function RunDetail() {
     }
   }
 
+  /** Corrida nueva del mismo objetivo, para editarla antes de ejecutar. */
+  function draftOf(goal: string): RunDraft {
+    const victory = run?.assisted?.assistConfig?.victory;
+    return { goal, startUrl: run?.baseUrl ?? "", projectId: run?.project ?? "", ...(victory ? { victory } : {}) };
+  }
+
   async function handleRerun(options?: {
     valueOverrides?: Record<number, string>;
     extraInstructions?: string;
@@ -271,6 +279,13 @@ export function RunDetail() {
     const canUseReplaySteps = replaySteps.length > 0;
     if (!valueOverrides && !extraInstructions && !canUseAssistGoal && !canUseReplaySteps) {
       setRerunError(t("runDetail.error.noReplayTarget"));
+      return;
+    }
+    const coreGoal = goal && coreV3 && !valueOverrides
+      ? (extraInstructions ? appendInstructionsToGoal(goal, extraInstructions) : goal)
+      : undefined;
+    if (coreGoal && hasHiddenValue(coreGoal)) {
+      setDraft(draftOf(coreGoal));
       return;
     }
     setRerunError(null);
@@ -288,6 +303,12 @@ export function RunDetail() {
         // ni goal, determinista sin importar isFullPlan (ADR-4). Nunca toca AssistMemory.
         body.baseUrl = run.baseUrl;
         body.steps = buildOverriddenSteps(replaySteps, valueOverrides, run.baseUrl);
+      } else if (coreGoal) {
+        const { isFullPlan: _isFullPlan, ...config } = run.assisted?.assistConfig ?? {};
+        body.baseUrl = run.baseUrl;
+        body.steps = [{ action: "goto", url: getInitialGotoFromBaseUrl(run.baseUrl) }];
+        body.assisted = { ...run.assisted, goal: coreGoal };
+        body.assist = { ...config, v2: true, goal: coreGoal };
       } else {
         const assistConfig = run.assisted?.assistConfig;
         const inheritedIsFullPlan =
@@ -453,6 +474,8 @@ export function RunDetail() {
 
   const rerunnableSteps = useMemo<Step[]>(() => parseRerunnableSteps(mergedEvents), [mergedEvents]);
 
+  const coreV3 = useMemo(() => ranOnCoreV3(mergedEvents), [mergedEvents]);
+
   const editableFillFields = useMemo(() => deriveEditableFillFields(rerunnableSteps), [rerunnableSteps]);
 
   const plannedReplaySteps = useMemo<Step[]>(() => {
@@ -484,10 +507,18 @@ export function RunDetail() {
   };
   const displaySteps = useMemo<DisplayStep[]>(() => {
     if (run && run.steps.length > 0) {
+      // El paso guardado solo trae la acción; sobre qué se hizo está en el evento.
+      const executed = new Map<number, Record<string, unknown>>();
+      for (const ev of mergedEvents) {
+        const step = (ev.payload as Record<string, unknown>).step;
+        if (typeof ev.stepIndex === "number" && (ev.type === "step_success" || ev.type === "step_failure") && step && typeof step === "object") {
+          executed.set(ev.stepIndex, step as Record<string, unknown>);
+        }
+      }
       return run.steps.map((s) => ({
         index: s.index,
         action: s.action,
-        detail: formatStepSummary(s as unknown as Record<string, unknown>),
+        detail: formatStepSummary(executed.get(s.index) ?? (s as unknown as Record<string, unknown>)),
         ok: s.ok,
         ...(s.error ? { error: s.error } : {}),
         ...(s.screenshotPath ? { screenshotPath: s.screenshotPath } : {}),
@@ -674,10 +705,10 @@ export function RunDetail() {
               <RerunSplitButton
                 disabled={!canRerun}
                 rerunning={rerunning}
-                canChangeData={editableFillFields.length > 0}
+                canChangeData={coreV3 ? Boolean(run.assisted?.goal) : editableFillFields.length > 0}
                 canAddInstructions={Boolean(run.assisted?.goal)}
                 onRerunSame={() => void handleRerun()}
-                onChangeData={() => setDataModalOpen(true)}
+                onChangeData={() => (coreV3 ? setDraft(draftOf(objective)) : setDataModalOpen(true))}
                 onAddInstructions={() => setInstructionsModalOpen(true)}
               />
             )}
@@ -860,6 +891,16 @@ export function RunDetail() {
         submitting={rerunning}
         onClose={() => setDataModalOpen(false)}
         onSubmit={handleChangeDataSubmit}
+      />
+    )}
+    {draft && (
+      <NewRunModal
+        initial={draft}
+        onClose={() => setDraft(null)}
+        onRunStarted={(started) => {
+          setDraft(null);
+          navigate(`/runs/${started.id}`);
+        }}
       />
     )}
     {instructionsModalOpen && (

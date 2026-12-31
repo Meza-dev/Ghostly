@@ -149,3 +149,21 @@ export function appendInstructionsToGoal(baseGoal: string, extra: string): strin
   const trimmed = extra.trim();
   return trimmed ? `${baseGoal}\n\nInstrucción adicional: ${trimmed}` : baseGoal;
 }
+
+/** Datos con los que se abre el formulario de una nueva corrida asistida. */
+export type RunDraft = {
+  goal: string;
+  startUrl: string;
+  projectId: string;
+  victory?: { textIncludes?: string[]; selectorVisible?: string[]; urlIncludes?: string[]; mustAll?: boolean };
+};
+
+/** El núcleo v3 repite desde el objetivo, no desde una lista de pasos con selectores. */
+export function ranOnCoreV3(events: ReadonlyArray<{ type: string; payload: unknown }>): boolean {
+  return events.some((e) => e.type === "run_end" && (e.payload as { engine?: unknown } | null)?.engine === "v3");
+}
+
+/** Las contraseñas se guardan tapadas: para repetir, la persona tiene que volver a escribirlas. */
+export function hasHiddenValue(goal: string): boolean {
+  return goal.includes("[REDACTED]");
+}

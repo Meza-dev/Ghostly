@@ -201,6 +201,7 @@ export const es: Record<MessageKey, string> = {
   "newRun.field.goal": "Objetivo",
   "newRun.field.goalPlaceholder": "Ejemplo: iniciar sesión con usuario y contraseña y llegar al dashboard.",
   "newRun.goal.minHint": "Describí el objetivo (mín. {min} caracteres).",
+  "newRun.goal.hiddenValue": "Las contraseñas no se guardan: reemplazá [REDACTED] por el valor real.",
   "newRun.goal.tooShort": "El objetivo es muy corto: describilo con al menos {min} caracteres.",
   "newRun.goal.tooLong": "El objetivo es demasiado largo (máx. {max} caracteres).",
   "newRun.victory.title": "Condición de éxito",

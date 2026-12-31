@@ -5,6 +5,7 @@ import { useAppContext } from "../context/app-context";
 import { useLanguage } from "../context/language-context";
 import type { MessageKey } from "../i18n/en";
 import { apiFetch } from "../lib/api";
+import { hasHiddenValue, type RunDraft } from "../lib/rerun-fields";
 import { loadUiPrefs } from "../lib/ui-prefs";
 
 type TFn = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -51,6 +52,8 @@ const PREFLIGHT_STEP_KEYS = [
 ] as const satisfies readonly MessageKey[];
 
 type Props = {
+  /** Corrida anterior de la que se parte: el formulario arranca con sus datos. */
+  initial?: RunDraft;
   onClose: () => void;
   onRunStarted: (run: RunRecord) => void;
 };
@@ -65,24 +68,24 @@ type AssistPlanResponse = {
   mode?: "v1" | "v2";
 };
 
-export function NewRunModal({ onClose, onRunStarted }: Props) {
+export function NewRunModal({ initial, onClose, onRunStarted }: Props) {
   const { projects, activeProjectId } = useAppContext();
   const { t } = useLanguage();
   const [tab, setTab] = useState<"assisted" | "advanced">("assisted");
   const [assistAvailable, setAssistAvailable] = useState(true);
   const [assistChecked, setAssistChecked] = useState(false);
-  const [startUrl, setStartUrl] = useState("https://example.com/");
-  const [projectId, setProjectId] = useState(activeProjectId ?? projects[0]?.id ?? "");
+  const [startUrl, setStartUrl] = useState(initial?.startUrl ?? "https://example.com/");
+  const [projectId, setProjectId] = useState(initial?.projectId ?? activeProjectId ?? projects[0]?.id ?? "");
   const [loading, setLoading] = useState(false);
   const [planning, setPlanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [stepsJson, setStepsJson] = useState(DEFAULT_STEPS_JSON);
-  const [assistGoal, setAssistGoal] = useState("");
-  const [victoryText, setVictoryText] = useState("");
-  const [victorySelector, setVictorySelector] = useState("");
-  const [victoryUrl, setVictoryUrl] = useState("");
-  const [victoryMustAll, setVictoryMustAll] = useState(false);
+  const [assistGoal, setAssistGoal] = useState(initial?.goal ?? "");
+  const [victoryText, setVictoryText] = useState(initial?.victory?.textIncludes?.[0] ?? "");
+  const [victorySelector, setVictorySelector] = useState(initial?.victory?.selectorVisible?.[0] ?? "");
+  const [victoryUrl, setVictoryUrl] = useState(initial?.victory?.urlIncludes?.[0] ?? "");
+  const [victoryMustAll, setVictoryMustAll] = useState(initial?.victory?.mustAll ?? false);
   const [victoryOpen, setVictoryOpen] = useState(true);
   const [preflightStep, setPreflightStep] = useState(0);
 
@@ -115,6 +118,7 @@ export function NewRunModal({ onClose, onRunStarted }: Props) {
       if (!goal) return t("newRun.disabled.goalRequired");
       if (goal.length < GOAL_MIN_LENGTH) return t("newRun.goal.tooShort", { min: GOAL_MIN_LENGTH });
       if (goal.length > GOAL_MAX_LENGTH) return t("newRun.goal.tooLong", { max: GOAL_MAX_LENGTH });
+      if (hasHiddenValue(goal)) return t("newRun.goal.hiddenValue");
       // Victoria obligatoria: sin ella el juez no puede declarar éxito y el run
       // termina "sin clasificar"/"inconclusivo". Exigimos al menos una señal.
       if (!victoryText.trim() && !victorySelector.trim() && !victoryUrl.trim()) {
@@ -471,7 +475,9 @@ export function NewRunModal({ onClose, onRunStarted }: Props) {
                   className="rounded-control-md border border-border bg-background px-3 py-2 text-small text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />
                 <p className="flex items-center justify-between text-caption text-muted-fg">
-                  <span>{t("newRun.goal.minHint", { min: GOAL_MIN_LENGTH })}</span>
+                  <span className={hasHiddenValue(assistGoal) ? "text-error-fg" : ""}>
+                    {hasHiddenValue(assistGoal) ? t("newRun.goal.hiddenValue") : t("newRun.goal.minHint", { min: GOAL_MIN_LENGTH })}
+                  </span>
                   <span className={assistGoal.trim().length > GOAL_MAX_LENGTH ? "text-error-fg" : ""}>
                     {assistGoal.trim().length}/{GOAL_MAX_LENGTH}
                   </span>

@@ -199,6 +199,7 @@ export const en = {
   "newRun.field.goal": "Goal",
   "newRun.field.goalPlaceholder": "Example: log in with username and password and reach the dashboard.",
   "newRun.goal.minHint": "Describe the objective (min. {min} characters).",
+  "newRun.goal.hiddenValue": "Passwords are never saved: replace [REDACTED] with the real value.",
   "newRun.goal.tooShort": "The goal is too short: describe it with at least {min} characters.",
   "newRun.goal.tooLong": "The goal is too long (max. {max} characters).",
   "newRun.victory.title": "Success condition",
