@@ -21,6 +21,7 @@ import { loadConfig } from "../config.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { redactAssistedMeta } from "../lib/redact-assist.js";
 import { createAsk, createHealer, createJudge, createStrategist } from "../services/assist-orchestrator.js";
+import { deleteCoreRecipe, getCoreRecipe, saveCoreRecipe } from "../store/core-recipes.js";
 import { runControlRegistry } from "../services/run-control.js";
 import { runEventBus } from "../services/run-event-bus.js";
 import { projectExistsForUser } from "../store/projects.js";
@@ -465,7 +466,10 @@ runRouter.post("/run", async (c) => {
       };
       if (assistV2 && useCoreV3) {
         const ask = createAsk({ llmTimeoutMs: appConfig.assist.llmTimeoutMs, chunkSize: appConfig.assistV2.chunkSize, lang });
-        result = await runCoreFlow(
+        const memoryMode = assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
+        const memoryKey = { userId: user.id, project, baseUrl: parsed.data.baseUrl, goal: assistV2.goal };
+        const recipe = memoryMode === "adaptive" ? await getCoreRecipe(memoryKey).catch(() => undefined) : undefined;
+        const coreResult = await runCoreFlow(
           {
             ...parsed.data,
             assist: {
@@ -476,8 +480,16 @@ runRouter.post("/run", async (c) => {
             },
           },
           { ask, log: logAssistEvent },
-          { signal: controller.signal },
+          { signal: controller.signal, ...(recipe ? { recipe } : {}) },
         );
+        result = coreResult;
+        if (memoryMode !== "off") {
+          if (coreResult.recipe) await saveCoreRecipe(memoryKey, coreResult.recipe).catch(() => undefined);
+          // Que la app falle no dice nada malo de la receta: justamente sirve para volver a probarla.
+          else if (recipe && (coreResult.ok || coreResult.verdict === "fail-agent-lost" || coreResult.verdict === "fail-test-broken" || coreResult.verdict === "inconclusive")) {
+            await deleteCoreRecipe(memoryKey).catch(() => undefined);
+          }
+        }
       } else if (assistV2) {
         const strategist = createStrategist({
           llmTimeoutMs: appConfig.assist.llmTimeoutMs,
@@ -613,7 +625,7 @@ runRouter.post("/run", async (c) => {
           : {}),
       });
 
-      // El núcleo v3 todavía no guarda ni usa memoria: tampoco toca la que ya existe.
+      // El núcleo v3 guarda sus corridas aparte (core-recipes.ts) y no toca esta memoria.
       if (assistV2 && !useCoreV3) {
         const memMode = assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
         if (memMode !== "off") {

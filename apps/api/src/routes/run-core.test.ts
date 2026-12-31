@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
   captureRecon: vi.fn(),
   finalizeRun: vi.fn(async () => undefined),
   upsertAssistMemory: vi.fn(async () => undefined),
+  getCoreRecipe: vi.fn(),
+  saveCoreRecipe: vi.fn(async () => undefined),
+  deleteCoreRecipe: vi.fn(async () => undefined),
 }));
 const result = { ok: true, verdict: "success", steps: [], durationMs: 1, startedAt: "", finishedAt: "", assistEvents: [] };
 
@@ -34,6 +37,9 @@ vi.mock("../store/runs.js", () => ({
   invalidateAssistMemory: async () => undefined,
   upsertAssistMemory: mocks.upsertAssistMemory,
 }));
+vi.mock("../store/core-recipes.js", () => ({
+  getCoreRecipe: mocks.getCoreRecipe, saveCoreRecipe: mocks.saveCoreRecipe, deleteCoreRecipe: mocks.deleteCoreRecipe,
+}));
 vi.mock("@ghostly-io/runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@ghostly-io/runner")>()),
   runCoreFlow: mocks.runCoreFlow,
@@ -47,6 +53,7 @@ const { planRouter } = await import("./plan.js");
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.runCoreFlow.mockResolvedValue(result);
+  mocks.getCoreRecipe.mockResolvedValue(undefined);
   mocks.runAssistedFlow.mockResolvedValue(result);
 });
 
@@ -99,4 +106,32 @@ it("con el núcleo nuevo, pedir el plan no abre la app ni consulta a la IA", asy
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ ok: true, draft: { steps: [{ action: "snapshot" }] } });
   expect(mocks.captureRecon).not.toHaveBeenCalled();
+});
+
+const recipe = { version: 1, steps: [{ do: "press", key: "Enter" }], expect: [], look: [] };
+it("repite lo guardado y guarda la corrida aprobada", async () => {
+  mocks.config.assistCore = "v3";
+  mocks.getCoreRecipe.mockResolvedValue(recipe);
+  mocks.runCoreFlow.mockResolvedValue({ ...result, recipe });
+  await start({ memoryMode: "adaptive" });
+  expect(mocks.runCoreFlow.mock.calls[0]?.[2]).toMatchObject({ recipe });
+  expect(mocks.saveCoreRecipe).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1", project: "p1", goal: "agregar un cliente" }), recipe);
+});
+
+it("con la memoria apagada no lee ni guarda", async () => {
+  mocks.config.assistCore = "v3";
+  mocks.runCoreFlow.mockResolvedValue({ ...result, recipe });
+  await start({ memoryMode: "off" });
+  expect(mocks.getCoreRecipe).not.toHaveBeenCalled();
+  expect(mocks.saveCoreRecipe).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["fail-app-bug", 0], ["inconclusive-environment", 0], ["fail-agent-lost", 1],
+])("al repetir con resultado %s borra lo guardado %i veces", async (verdict, times) => {
+  mocks.config.assistCore = "v3";
+  mocks.getCoreRecipe.mockResolvedValue(recipe);
+  mocks.runCoreFlow.mockResolvedValue({ ...result, ok: false, verdict });
+  await start({ memoryMode: "adaptive" });
+  expect(mocks.deleteCoreRecipe).toHaveBeenCalledTimes(times);
 });
