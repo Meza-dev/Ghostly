@@ -1,0 +1,92 @@
+import type { BrowserContext, Page, Request } from "playwright";
+
+export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean };
+
+/** Mismo sitio: mismo host, o hermanos bajo el mismo dominio (app.x.com y api.x.com). */
+export function sameSite(url: string, baseUrl: string): boolean {
+  try {
+    const a = new URL(url).hostname;
+    const b = new URL(baseUrl).hostname;
+    if (a === b) return true;
+    if (/^[\d.]+$|:/.test(b) || !b.includes(".")) return false;
+    const root = b.split(".").slice(b.startsWith("www.") ? 1 : 0).join(".");
+    const parent = root.split(".").length > 2 ? root.split(".").slice(1).join(".") : root;
+    return a === parent || a.endsWith(`.${parent}`);
+  } catch {
+    return false;
+  }
+}
+
+const CHANGES_DATA = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** Una consulta colgada (long polling) no puede frenar la corrida para siempre. */
+const STALE_MS = 15_000;
+
+/** Una consulta idéntica que se repite sola es un sondeo de fondo, no algo que la pantalla esté esperando. */
+const POLL_REPEATS = 3;
+const POLL_WINDOW_MS = 12_000;
+
+/** Registra los pedidos de la página: qué se envió, qué respondió la app y si todavía falta algo. */
+export class NetworkWatch {
+  private readonly pending = new Map<Request, number>();
+  private readonly starts = new Map<string, number[]>();
+  /** Pedidos que pueden modificar datos, en orden. */
+  readonly sent: Exchange[] = [];
+  /** Respuestas 5xx del sitio. */
+  readonly crashes: Exchange[] = [];
+  constructor(source: Page | BrowserContext, baseUrl: string) {
+    const target = source as Page;
+    const known = new Map<Request, Exchange>();
+    target.on("request", (req) => {
+      if (!sameSite(req.url(), baseUrl) || ["eventsource", "websocket", "ping"].includes(req.resourceType())) return;
+      this.pending.set(req, Date.now());
+      this.starts.set(req.url(), [...(this.starts.get(req.url()) ?? []).slice(-9), Date.now()]);
+      const item: Exchange = { method: req.method(), url: req.url(), document: req.resourceType() === "document" };
+      known.set(req, item);
+      if (CHANGES_DATA.has(item.method)) {
+        const body = req.postData();
+        if (body) item.body = body;
+        this.sent.push(item);
+      }
+    });
+    target.on("response", (res) => {
+      const item = known.get(res.request());
+      if (!item) return;
+      item.status = res.status();
+      if (item.status >= 500) this.crashes.push(item);
+    });
+    const done = (req: Request) => {
+      this.pending.delete(req);
+      known.delete(req);
+    };
+    target.on("requestfinished", done);
+    target.on("requestfailed", done);
+  }
+  busy(): boolean {
+    const now = Date.now();
+    return Array.from(this.pending).some(([req, since]) => now - since < STALE_MS && !this.polled(req, now));
+  }
+  private polled(req: Request, now: number): boolean {
+    if (req.method() !== "GET") return false;
+    const recent = (this.starts.get(req.url()) ?? []).filter((t) => now - t < POLL_WINDOW_MS);
+    // Espaciados: tres pedidos juntos son la misma pantalla cargando, no un sondeo.
+    const spaced = recent.filter((t, i) => i === 0 || t - (recent[i - 1] as number) > 300);
+    return spaced.length >= POLL_REPEATS;
+  }
+}
+
+const fingerprint = () =>
+  `${location.href}|${document.readyState}|${document.getElementsByTagName("*").length}|${document.body?.innerText ?? ""}|${Array.from(document.querySelectorAll("input,select,textarea")).map((e) => (e as HTMLInputElement).value + (e as HTMLInputElement).checked).join("|")}`;
+
+/** Espera a que la app termine: sin pedidos pendientes y con la pantalla quieta. */
+export async function settle(page: Page, watch: NetworkWatch, maxMs = 20_000): Promise<void> {
+  const end = Date.now() + maxMs;
+  let last = "";
+  let quiet = 0;
+  while (Date.now() < end && !page.isClosed()) {
+    const now = await page.evaluate(fingerprint).catch(() => "");
+    quiet = now && now === last && !watch.busy() ? quiet + 1 : 0;
+    if (quiet >= 2) return;
+    last = now;
+    await page.waitForTimeout(120);
+  }
+}

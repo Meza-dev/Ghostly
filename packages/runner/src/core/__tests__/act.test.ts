@@ -1,0 +1,97 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { chromium, type Browser } from "playwright";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Actor } from "../act.js";
+
+let browser: Browser;
+let server: Server;
+let base = "";
+let html = "";
+let posts: string[] = [];
+let status = 200;
+beforeAll(async () => {
+  browser = await chromium.launch();
+  server = createServer((req, res) => {
+    if (req.method === "GET") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<title>t</title>${html}`);
+    posts.push(req.url ?? "");
+    setTimeout(() => res.writeHead(status).end("{}"), 50);
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+});
+afterAll(async () => {
+  await browser.close();
+  server.close();
+});
+beforeEach(() => {
+  posts = [];
+  status = 200;
+});
+const open = async (markup: string) => {
+  html = markup;
+  const page = await (await browser.newContext()).newPage();
+  const actor = new Actor(page, { baseUrl: base, findMs: 600, actMs: 1500 });
+  await page.goto(base);
+  return actor;
+};
+const click = (name: string, row?: string) => ({ do: "click" as const, target: { name, ...(row ? { row } : {}) } });
+
+describe("Actor", () => {
+  it("completa un campo llamado Email y confirma con un botón confirm-ok sin descartar nada", async () => {
+    const a = await open(`<label>Email <input></label><button data-testid="confirm-ok" onclick="fetch('/save',{method:'POST'}).then(()=>out.textContent='Listo')">OK</button><p id="out"></p>`);
+    expect(await a.perform({ do: "fill", target: { name: "Email" }, value: "a@b.test" })).toMatchObject({ status: "done", sent: [] });
+    expect(await a.perform(click("OK"))).toMatchObject({ status: "done", appeared: ["Listo"], sent: [{ method: "POST", status: 200 }] });
+    expect(posts).toEqual(["/save"]);
+  });
+
+  it("permite repetir el mismo paso", async () => {
+    const a = await open(`<button onclick="n.textContent=+n.textContent+1">Sumar</button><p id="n">0</p>`);
+    expect((await a.perform(click("Sumar"))).status).toBe("done");
+    expect((await a.perform(click("Sumar"))).appeared).toEqual(["2"]);
+  });
+
+  it("no repite un clic que ya envió datos, aunque la pantalla no cambie", async () => {
+    const a = await open(`<button onclick="fetch('/save',{method:'POST'})">Guardar</button>`);
+    expect((await a.perform(click("Guardar"))).status).toBe("done");
+    expect(posts).toHaveLength(1);
+  });
+
+  it("informa un clic sin efecto después de un segundo intento", async () => {
+    const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
+    expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });
+    expect(await a.page.evaluate(() => (window as unknown as { n: number }).n)).toBe(2);
+  });
+
+  it("distingue inexistente, repetido, deshabilitado y opción que no está", async () => {
+    const a = await open(`<ul><li>Ana <button>Ver</button></li><li>Luis <button>Ver</button></li></ul><button disabled>Guardar</button><label>Rubro <select><option>Uno</option></select></label>`);
+    expect((await a.perform(click("Borrar"))).status).toBe("missing");
+    expect(await a.perform(click("Ver"))).toMatchObject({ status: "ambiguous", detail: expect.stringContaining('fila "Luis"') });
+    expect((await a.perform(click("Guardar"))).status).toBe("disabled");
+    expect(await a.perform({ do: "choose", target: { name: "Rubro" }, value: "Tres" })).toMatchObject({ status: "missing", detail: expect.stringContaining("Opciones: Uno") });
+  }, 15_000);
+
+  it("separa un rechazo de la app (4xx) de una falla de la app (5xx)", async () => {
+    const markup = `<button onclick="fetch('/save',{method:'POST'}).then(()=>out.textContent='respuesta')">Guardar</button><p id="out"></p>`;
+    status = 422;
+    expect((await (await open(markup)).perform(click("Guardar"))).status).toBe("rejected");
+    status = 500;
+    expect(await (await open(markup)).perform(click("Guardar"))).toMatchObject({ status: "app-error", detail: "La app respondió 500 a POST /save" });
+  });
+
+  it("acepta la confirmación del navegador y deja registrado lo que decía", async () => {
+    const a = await open(`<button onclick="if(confirm('¿Borrar a Ana?'))out.textContent='Borrado'">Borrar</button><p id="out"></p>`);
+    expect(await a.perform(click("Borrar"))).toMatchObject({ status: "done", dialog: "¿Borrar a Ana?", appeared: ["Borrado"] });
+  });
+
+  it("recorre las páginas de la lista hasta encontrar la fila", async () => {
+    const a = await open(`<table><tr><th>N</th><th></th></tr><tbody id="b"></tbody></table><button onclick="show(2)">2</button><button onclick="show(3)">3</button>
+      <script>const show=(p)=>b.innerHTML='<tr><td>Fila '+p+'</td><td><button onclick="document.title=\\'ok\\';this.textContent=\\'hecho\\'">Editar</button></td></tr>';show(1)</script>`);
+    expect(await a.perform(click("Editar", "Fila 3"))).toMatchObject({ status: "done", control: { row: "Fila 3" } });
+  });
+
+  it("espera a un control que aparece tarde", async () => {
+    const a = await open(`<div id="d"></div><script>setTimeout(()=>d.innerHTML='<button onclick="this.remove()">Tarde</button>',500)</script>`);
+    expect((await a.perform(click("Tarde"))).status).toBe("done");
+  });
+});
