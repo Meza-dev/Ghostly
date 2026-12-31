@@ -1,0 +1,145 @@
+# Ghostly v3: núcleo determinístico
+
+**Objetivo:** rehacer el núcleo que ejecuta un objetivo para que casi todo lo haga el código y la IA solo entienda el pedido y dé la revisión final.
+**Rama:** `feat/agent-evals` (parte de `feat/judge-state-comparison`). El núcleo nuevo vive al lado del actual, en `packages/runner/src/core/`, hasta ganar la comparación (S11).
+**Entrega:** `ask-on-risk`, commits de unas 400 líneas. **Pruebas:** vitest en `packages/runner` y `apps/api`; examen con `evals/agent`.
+
+**Para retomar:** leer hasta `## Log`, buscar la primera tarea sin marcar en `## Tasks` y leer la última entrada del Log.
+
+## Specs
+
+### S1. Quién hace qué
+Pedido del usuario: "tratar de hacer que lo mínimo lo haga la IA, en el sentido de que la mayoría de las cosas puedan ser código solo, y la IA es el final el que se encarga de comprobarlo o darlo como correcto."
+
+| Momento | Quién | Qué hace |
+|---|---|---|
+| 1. Leer la pantalla | Código | Lista numerada de controles, tablas y diálogos |
+| 2. Entender el objetivo | **IA** | Plan completo para lo que se ve, más las comprobaciones finales (S3) |
+| 3. Ejecutar | Código | Encuentra, completa, hace clic, espera y reintenta (S4) |
+| 4. Pantalla nueva o traba | **IA, solo si hace falta** | Completa el plan (S5) |
+| 5. Comprobar | Código | Recarga y compara los datos de antes y después (S6) |
+| 6. Cerrar | **IA** | Revisión final con las pruebas ya armadas (S7) |
+
+Única tarea que el código no puede hacer solo: traducir una frase libre a pasos. Por eso la IA aparece también al principio, y no solo al final.
+
+### S2. Pantalla como lista numerada
+- El código entrega cada control con número, tipo, nombre visible, valor actual y si está habilitado: `[7] botón "Confirmar" (diálogo)`. Las tablas y listas salen como filas y columnas.
+- La IA responde con el número. **Nunca escribe selectores.** El código guarda para cada número un localizador estable (testid, rol y nombre, etiqueta, id) que debe apuntar a un solo elemento.
+- Si dos controles tienen el mismo nombre, el código los distingue por su fila o sección: `[12] botón "Editar" (fila: Ana García)`.
+- Debe funcionar en apps sin `data-testid`.
+
+### S3. El plan
+La IA devuelve, en un formato cerrado y validado:
+- **Pasos** para la pantalla actual, por número de control.
+- **Lo que falta**, si el objetivo sigue en pantallas que todavía no vio. Un paso futuro puede nombrar un control por tipo y texto (`botón "Crear pedido"`); el código lo usa solo si hay una única coincidencia.
+- **Comprobaciones finales**, elegidas de una lista fija: existe fila con estos valores, no existe fila, cambió este campo de esta fila, cantidad de filas, texto visible, valor de un campo, dirección actual.
+- **Dónde** se ve cada comprobación (pantalla).
+
+El código rechaza el plan si le falta comprobar algún valor escrito en los pasos. Pide una sola corrección.
+
+### S4. Ejecución
+- Un paso termina en uno de estos resultados: `hecho`, `sin efecto`, `no encontrado`, `tapado`, `la app dio error`. Siempre se informa con su motivo.
+- **Ningún paso se descarta en silencio y ninguna decisión depende de palabras** ("ok", "email", "login", "crear"). Repetir un paso es válido.
+- El efecto se mide con hechos: cambió la pantalla, la dirección, un valor o hubo un pedido de red.
+- Esperas: a que termine la red y la pantalla quede quieta, con tope. No se prueban variantes adivinadas de un selector.
+- **Los envíos nunca se duplican:** si el clic generó un pedido de red que modifica datos (POST, PUT, PATCH, DELETE), no se reintenta. Si no generó ninguno, se puede reintentar una vez.
+- Si aparece un diálogo no previsto o una pantalla distinta, el código frena y pasa a S5. No lo cierra adivinando.
+
+### S5. Cuándo se vuelve a llamar a la IA
+Solo en estos casos: pantalla nueva con trabajo pendiente, control no encontrado o repetido, paso sin efecto, diálogo no previsto. Recibe la lista numerada y el motivo exacto.
+- Misma pantalla, mismo motivo y misma respuesta: se corta. No hay bucles.
+- Topes por corrida: tiempo, pasos y **cantidad de consultas a la IA** (configurable; inicial: 8, supuesto a ajustar con el examen).
+
+### S6. Comprobación por código
+- El código guarda los datos visibles antes del primer cambio de cada pantalla, y al final **recarga** esas pantallas y los vuelve a leer.
+- Produce: resultado de cada comprobación, y **todo lo que cambió** (filas agregadas, quitadas y modificadas), aunque nadie lo haya pedido. Así se ven un pedido duplicado, un dato perdido o una fila borrada de más.
+- El cartel de éxito y la condición de éxito escrita por el usuario son pistas que se informan. **No aprueban ni cortan la corrida**, y nunca cuentan si el texto está en un campo que escribió Ghostly.
+- Lo que no se pudo leer se informa como "no se pudo comprobar", nunca como correcto.
+
+### S7. Cierre
+Una consulta a la IA con: objetivo, pasos y resultados, comprobaciones y cambios encontrados. Se aprueba **solo si el código y la IA están de acuerdo**.
+
+| Comprobaciones del código | IA final | Resultado | Código interno |
+|---|---|---|---|
+| Todas bien | Bien | Aprobado | `success` |
+| Todas bien | Mal | No aprobado, con el motivo de la IA | el que indique la IA |
+| Alguna mal | Cualquiera | Nunca aprobado | `fail-app-bug`, `fail-agent-lost` o `fail-test-broken` |
+| Alguna sin comprobar | Cualquiera | No se pudo comprobar | `inconclusive` |
+| La IA no responde | — | Problema del servicio | `inconclusive-environment` |
+
+Pedido del usuario: "listo, esto está bien, ya está listo, cerrado, o no, esto hay que volver a hacerlo, o falló Ghostly, falló la app". Por lo tanto, la IA final también puede responder **"falta esto"**: se completa solo lo que falta, una vez como máximo, sin repetir envíos ya hechos.
+
+### S8. No depender de un modelo caro
+Pedido del usuario: "no dejar que dependa el 100% del modelo, porque si uno tiene un modelo menor o un modelo mayor, después tienes que gastar mucha plata".
+- La meta se cumple con un modelo económico (hoy `deepseek-v4.1-flash`). Un modelo mejor puede mejorar el resultado, pero no es requisito.
+- El consumo se informa en cada corrida: consultas, tokens y costo.
+
+### S9. Repetir sin volver a pensar
+Una corrida aprobada guarda su plan y sus comprobaciones. Al repetir el mismo objetivo, el código lo ejecuta sin pedir otro plan y solo hace la consulta final. Si la app cambió, se vuelve a planear desde el paso que falló.
+
+### S10. Lo que no cambia
+- Protecciones: no salir del sitio, topes, ocultar contraseñas y secretos, avisar caídas del servicio de IA, errores 500.
+- El runner no importa ningún modelo: la API se los pasa.
+- La pantalla web y la base de datos siguen recibiendo los mismos eventos y resultados. Textos de interfaz en inglés y español.
+
+### S11. Cuándo está listo
+Mismo examen para el núcleo actual y el nuevo. Se reemplaza solo si el nuevo cumple todo:
+
+| Medida | Hoy | Meta |
+|---|---|---|
+| Aprobaciones falsas (tareas imposibles) | 5 de 30 | **0** |
+| Aprobaciones falsas (tareas posibles) | 10 de 79 | **0** |
+| Tareas de cambios hechas y aprobadas | 15 de 79 (19%) | **95% o más** |
+| Consultas a la IA por corrida | 7,1 | **3 o menos** (mediana) |
+| Consultas al repetir una corrida guardada | sin medir | **1** |
+| Apps no usadas para desarrollarlo | sin medir | **mismas metas** |
+
+Las metas de consultas son un supuesto y se revisan con datos. No se promete acierto en cualquier app: lo que no se pueda comprobar se informa como tal.
+
+### S12. Examen más amplio
+- Segunda app con otro estilo: varias páginas armadas en el servidor, **sin `data-testid`**, `confirm()` del navegador, listas paginadas.
+- Una app reservada, de código abierto y hecha por otros. No se mira ni se ajusta nada con ella hasta T10.
+- Cada corrida registra consultas a la IA, tokens y costo.
+
+## Tasks
+
+- [ ] T1 (S11, S12) Ampliar el examen: segunda app, app reservada, conteo de consultas. Ruta: directa.
+- [ ] T2 (S2) Pantalla como lista numerada, con tablas y localizadores. Ruta: directa.
+- [ ] T3 (S4) Ejecutor con resultados medidos y envíos sin duplicar. Ruta: directa.
+- [ ] T4 (S6) Datos antes y después, comprobaciones y lista de cambios. Ruta: directa.
+- [ ] T5 (S3, S5) Formato del plan, validación e instrucciones para la IA. Ruta: directa.
+- [ ] T6 (S1, S5, S7, S10) Unir todo: recorrido, topes, cierre y eventos. Ruta: directa.
+- [ ] T7 (S10) Conectarlo en la API con un interruptor, apagado por defecto. Ruta: directa.
+- [ ] T8 (S11) Mismo examen a los dos núcleos y corregir lo que aparezca. Ruta: directa.
+- [ ] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa.
+- [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
+- [ ] T11 (S11) Con las metas cumplidas y el visto bueno del usuario: usar el nuevo y borrar el anterior. Ruta: directa.
+
+## Log
+
+### L1. Pedido original (2026-12-31)
+> Sí, rehazlo, pero déjalo bien definido, escrito en algún lado antes de empezarlo, para que si pausamos o continuamos después, podamos continuar sin problema. Una cosa, me dijiste que no puedes prometer que quede perfecto para cualquier caso, y nadie con IA puede, me dijiste. Pero yo realmente lo que quiero es que tratemos de hacer que todo lo que sea determinístico, o sea, tenemos que tratar de hacer que todo sea determinístico en ese sentido, o sea, que la IA, tratar de hacer que lo mínimo lo haga la IA, en el sentido de que la mayoría de las cosas puedan ser código solo, y la IA es el final el que se encarga de comprobarlo o darlo como correcto. Pero, por ejemplo, estas cosas o sea, me parece que como lo estás viendo es como que quieres que la IA lo haga todo. Y por un tema de costos, para que la IA no esté haciendo un loop todo el tiempo, rehaciendo todo, sino que funcione muy bien con el código y la IA ya después sea el último como que dice listo, esto está bien, ya está listo, cerrado, o no, esto hay que volver a hacerlo, o falló Ghostly, falló la app, etcétera, etcétera. Algo así quiero que sea. O sea, no dejar que dependa el 100% del modelo, porque si uno tiene un modelo menor o un modelo mayor, después tienes que gastar mucha plata, no sé, no me gustaría que vaya por ese lado.
+
+Pedido anterior del mismo día: "Ghostly tiene que agarrar cualquier caso que uno le diga y crear hacer el run que se le está pidiendo y que sea completamente a lo que pide el objetivo."
+
+### L2. Punto de partida medido (2026-12-31)
+Commit `30a1e9e`, 40 tareas × 3 en `apps/playground`, `deepseek-v4.1-flash-1214`. 118 corridas válidas y 2 sin contar por caída del servicio. Por corrida: 7,1 consultas (5,1 planificador, 0,9 reparador, 1,1 juez), unos 27.500 tokens, US$0,0026.
+
+Causas de las 64 fallas en tareas posibles, todas en el código actual salvo donde se indica:
+
+| Fallas | Causa | Dónde |
+|---|---|---|
+| 25 | Descarta campos con "email" por parecer login | `pipeline.ts`, `isLoginLikeStep` |
+| 20 | Rechaza trabajo bien hecho; en 19 el cartel de éxito desaparece al recargar. El "no" final lo da el juez | `pipeline.ts`, `revalidateVictoryIfNeeded` |
+| 12 | Descarta el botón `confirm-ok` por contener "ok" | `assist-orchestrator.ts`, `filterFalseOverlaySteps` |
+| 4 | Aprueba al ver el texto de éxito, sin terminar | `pipeline.ts`, `checkImmediateVictory` |
+| 3 | No permite repetir un paso ya hecho | `filterAlreadyCompletedPlanSteps`, `hasSuccessfulHistoryStep` |
+
+Las 39 aprobaciones salieron del texto de éxito, sin que decidiera el juez. Con una condición de éxito igual a un texto que Ghostly escribe: 0 de 18 cumplidas y 8 aprobadas mal.
+
+### L3. Decisiones (2026-12-31)
+- La IA elige por número de control y no escribe selectores: quita una fuente de errores que castiga más a los modelos económicos.
+- La IA planea por pantalla y no por paso: baja las consultas sin inventar pantallas que no vio.
+- Aprobar exige acuerdo entre código e IA: ninguno de los dos aprueba solo.
+- Alternativa descartada: corregir las cinco reglas una por una. Seguirían adivinando por palabras en cada app nueva.
+- Copia de este documento en la memoria del proyecto (Engram): pendiente, no disponible en esta sesión.
