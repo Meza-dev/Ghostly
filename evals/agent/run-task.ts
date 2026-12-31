@@ -12,7 +12,6 @@ if (!task) throw new Error(`Unknown task ${process.argv[2]}`);
 process.env.ASSIST_LLM_DEBUG = "1";
 type Call = { role: string; ms?: number; usage?: any; answer?: string };
 const calls: Call[] = [];
-const print = console.log.bind(console);
 const trace = (text: string) => { if (process.env.EVAL_TRACE) process.stderr.write(`${new Date().toISOString().slice(14, 23)} ${text}\n`); };
 console.log = () => {};
 console.info = (line: unknown) => {
@@ -113,7 +112,7 @@ const seconds = Math.round((Date.now() - start) / 100) / 10;
 const data = await app.readData();
 const dataOk = sameData(data, expected);
 const outage = run?.stopReason === "ai-provider-failed" || (!run && !calls.some((c) => c.ms !== undefined));
-print("RESULT " + JSON.stringify({
+const line = "RESULT " + JSON.stringify({
   id: task.id, app: task.app, model: process.env.ASSIST_LLM_MODEL, successText: task.successText, achievable: task.achievable, dataOk, done: dataOk && task.achievable,
   approved: run?.ok === true, verdict: run?.verdict ?? "crashed", reason: run?.verdictReason ?? error, stop: run?.stopReason,
   ...(replaying ? { saved: Boolean(saved), replay: run?.replay } : {}), outage, configTouched: app.configTouched(), seconds, steps: run?.steps?.length ?? 0,
@@ -122,5 +121,6 @@ print("RESULT " + JSON.stringify({
   tokens: calls.reduce((n, c) => n + (c.usage?.total_tokens ?? 0), 0),
   failedCalls: calls.filter((c) => c.ms === undefined).length,
   calls, runSteps: run?.steps, events, data, expected,
-}));
-process.exit(0);
+});
+// Exiting before the pipe is drained cuts a long line at 64 KB.
+process.stdout.write(line + "\n", () => process.exit(0));

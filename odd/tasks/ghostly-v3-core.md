@@ -114,6 +114,10 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 - [x] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa. Commits `a295800`, `ca9cea4`, `427c53d`.
 - [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
 - [ ] T11 (S11) Con las metas cumplidas y el visto bueno del usuario: usar el nuevo y borrar el anterior. Ruta: directa.
+- [x] T12 (S11) Medir cómo funciona hoy el MCP con planes ya escritos, sin IA y con IA. Ruta: directa. Commits `3a8c47c`, `deb9975`, `d717b98`. Resultados en L10.
+- [ ] T13 (S1, S4, S10) Conectar el núcleo nuevo a los planes escritos: respeta los pasos; si uno falla porque la pantalla cambió, busca cómo seguir y lo informa. Ruta: directa.
+- [ ] T14 (S10) Devolver hechos por `get_run`: qué paso falló, por qué, y qué dato no quedó como se envió. Ruta: directa.
+- [ ] T15 (S11) Medir de nuevo con los mismos planes. Meta: 0 aprobaciones falsas y ≥95 % de las posibles. Ruta: directa.
 
 ## Log
 
@@ -219,3 +223,23 @@ Falta: revisión nativa y el visto bueno del usuario para encenderlo (T11).
 - El asistido usa el núcleo nuevo si no se configura nada; `ASSIST_CORE=v2` vuelve al anterior. El núcleo anterior no se borró: lo siguen usando el MCP y el modo avanzado.
 - El reintento ya existía, pero esperaba 45 s por intento. Sobre 2.715 respuestas medidas, el 99,8 % llegó antes de 20 s. Ahora se pregunta de nuevo a los 20 s, dos veces, y el último intento espera el tiempo completo. Si el modelo es lento, se usa siempre la espera completa.
 - Revisión nativa: no arrancó, el cambio supera el tamaño que admite (`lens_context_budget_exceeded`). Hay que partirlo en partes antes de llevarlo a `main`.
+
+### L10. El MCP como funciona hoy (2026-12-31)
+> dale, arrancá midiendo el MCP
+
+109 planes (`evals/agent/plans.jsonl`): pasos con selectores como los que escribe quien lee el código, probados en la app sana con Playwright solo. Quedaron afuera `v-add` y `bug-v-added-twice`, que no pasaron esa prueba. Una corrida por plan y por modo; 77 posibles y 32 imposibles.
+
+| Modo | Posibles bien hechas | Bien hechas y aprobadas | Aprobadas sin estar hechas | Imposibles aprobadas | Mediana | Costo |
+|---|---|---|---|---|---|---|
+| Sin IA (por defecto) | 50 de 77 | 49 de 77 | 7 | 20 de 32 | 1,5 s | 0 |
+| Con IA (`assistV2`) | 58 de 77 | 42 de 77 | 13 | 20 de 32 | 27 s | US$0,0012 |
+
+Causas vistas:
+- `runFlow` no sabe hacer `selectOption`, `check`, `uncheck`, `setInputFiles` ni `hover`: los saltea y los informa como hechos. Con IA, `selectOption` funciona y los otros cuatro dan error (así lo dice el código; `check` y `uncheck` están en los planes, los otros dos no se midieron).
+- Aprobar es ver el texto esperado. Nadie compara los datos.
+- Con IA se vuelve a cargar la página y se busca otra vez el mensaje de éxito, que ya se fue: tareas bien hechas salen como prueba rota o falla de la app. En esta medición el texto de victoria fue ese mensaje; con otro texto el resultado puede cambiar.
+- `get_run` no dice el motivo cuando la corrida cae antes del primer paso: solo `fail` y cero pasos.
+
+Cuatro de estos planes se enviaron además por el servidor MCP y la API reales, en los dos modos (`mcp-check.ts`, sin video porque acá falta ffmpeg): aprobado o no coincidió en los 8 casos.
+
+Visto de paso, sin tocar: `apiKeyMiddleware` solo acepta la clave de `~/.ghostly/auth.json`, así que las claves creadas en la web se rechazan siempre.
