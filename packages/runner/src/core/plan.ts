@@ -19,7 +19,7 @@ Respondé SOLO este JSON:
 Reglas:
 1. Incluí todos los pasos que se pueden hacer con esta pantalla, también el botón que envía o guarda. Si un paso abre otra pantalla o un formulario que todavía no ves, terminá ahí con "more": true; después vas a recibir la pantalla nueva.
 2. "more": false solo si con estos pasos queda hecho TODO el objetivo, cada una de sus partes.
-3. Usá los datos del objetivo tal cual. No inventes datos. No toques los campos que el objetivo no menciona.
+3. Usá los datos del objetivo tal cual. No toques los campos que el objetivo no menciona, salvo uno marcado "(obligatorio)" sin el que no se puede enviar: ahí poné un valor simple y válido.
 4. Mirá los pasos ya hechos: no repitas lo que ya quedó hecho, salvo que el objetivo pida hacerlo más de una vez.
 5. No agregues pasos para comprobar si se guardó: eso lo hace el programa. Si el objetivo pide revisar un dato, llegá hasta la pantalla donde se ve y terminá sin tocar nada.
 6. Antes de borrar o cambiar algo, asegurate de que sea exactamente lo que pide el objetivo.

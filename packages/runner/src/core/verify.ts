@@ -185,7 +185,7 @@ export function shows(text: string, value: string): boolean {
   return ` ${plain(text)} `.includes(` ${plain(value)} `);
 }
 
-const decode = (body: string): string => {
+export const decode = (body: string): string => {
   try {
     return decodeURIComponent(body.replace(/\+/g, " "));
   } catch {
@@ -277,6 +277,10 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
     return { ...s, result: "not-shown" };
   });
 }
+
+/** Esperaba que el registro cambiara y ya no está en su lista: pudo pasar a otra (cerrados, archivados) o perderse. */
+export const leftItsList = (e: ExpectationCheck, changes: Change[]): Change | undefined =>
+  e.kind === "modified" && e.result !== "met" ? changes.find((c) => c.kind === "removed" && shows(rowText(c.row), e.values[0] ?? "")) : undefined;
 
 /** Lo esperado contra lo que hay. */
 export function checkExpectations(expected: Expectation[], changes: Change[], after: View[], screen: Screen, sent: string[] = []): ExpectationCheck[] {

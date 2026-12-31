@@ -74,6 +74,16 @@ describe("Actor", () => {
     expect(await b.page.locator(".on").count()).toBe(1);
   });
 
+  it("explica qué campo no deja enviar el formulario, aunque el navegador solo lo muestre en un globo", async () => {
+    const form = `<form action="/save" method="post"><label>Name <input name="n" value="Ana"></label><label>Color <input name="c" required></label><button>Save</button></form>`;
+    const a = await open(form);
+    const result = await a.perform(click("Save"));
+    expect(result.status).toBe("rejected");
+    expect(result.detail).toContain('"Color": ');
+    expect(result.detail).not.toContain('"Name"');
+    expect(result.before.controls.map((c) => c.needed ?? false)).toEqual([false, true, false]);
+  });
+
   it("informa un clic sin efecto después de un segundo intento", async () => {
     const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
     expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });

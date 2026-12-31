@@ -17,6 +17,8 @@ export type RawControl = {
   /** Tipo de campo que exige un formato: email, number, date. */
   format?: string;
   disabled?: boolean;
+  /** Obligatorio y todavía vacío. */
+  needed?: true;
   secret?: boolean;
   testId?: string;
 };
@@ -284,6 +286,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     if (kind === "check" || kind === "radio") control.checked = inputValue(el) === "[x]";
     const on = (name: string) => el.getAttribute(name) === "true";
     if (kind === "button" && (on("aria-checked") || on("aria-selected") || on("aria-pressed") || /(^|\s)(is-)?checked(\s|$)/.test(el.getAttribute("class") ?? ""))) control.chosen = true;
+    if ((input.required || el.getAttribute("aria-required") === "true") && (input.value ?? control.value) === "") control.needed = true;
     if (input.disabled || el.getAttribute("aria-disabled") === "true") control.disabled = true;
     controls.push(control);
   }

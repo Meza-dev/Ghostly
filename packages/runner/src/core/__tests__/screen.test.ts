@@ -79,6 +79,10 @@ describe("findControl", () => {
     expect(findControl(after, luis)).toMatchObject({ control: { id: 3, row: "Luis" } });
   });
 
+  it("encuentra la fila aunque se haya marcado o desmarcado su casilla", async () => {
+    const screen = { url: "", title: "", headings: [], lists: [], text: [], covered: false, controls: [{ id: 1, kind: "link" as const, name: "Abrir", row: "[ ] | Ana | 3" }] };
+    expect(findControl(screen, { name: "Abrir", row: "[x] | Ana | 3" })).toHaveProperty("control");
+  });
   it("ignora tildes y mayúsculas, y prefiere el nombre exacto", async () => {
     const s = await show(`<button>Crear pedido</button><button>Crear pedido urgente</button><button>Más opciones</button>`);
     expect(findControl(s, { name: "crear PEDIDO" })).toMatchObject({ control: { id: 1 } });

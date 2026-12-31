@@ -71,16 +71,19 @@ export function targetOf(screen: Screen, control: Control): Target {
   return { kind, name, ...(row ? { row } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}), ...(twins.length > 1 ? { nth } : {}) };
 }
 
+/** El texto de una fila sin el estado de sus casillas: marcarla no la convierte en otra. */
+const rowName = (row: string): string => plain(row.replace(/\[[x ]\]/g, " "));
+
 export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[] };
 
 /** Busca un control por lo que se ve. Nunca elige entre dos posibles. */
 export function findControl(screen: Screen, target: Target): Match {
   const name = plain(target.name);
-  const row = target.row ? plain(target.row) : "";
+  const row = target.row ? rowName(target.row) : "";
   let pool = screen.controls.filter((c) => !target.kind || c.kind === target.kind);
   const byTestId = target.testId ? pool.filter((c) => c.testId === target.testId) : [];
   if (byTestId.length === 1 && byTestId[0]) return { control: byTestId[0] };
-  if (row) pool = pool.filter((c) => c.row && ` ${plain(c.row)} `.includes(` ${row} `));
+  if (row) pool = pool.filter((c) => c.row && ` ${rowName(c.row)} `.includes(` ${row} `));
   const exact = pool.filter((c) => c.name === target.name);
   let found = exact.length > 0 ? exact : pool.filter((c) => plain(c.name) === name);
   if (found.length === 0 && name) found = pool.filter((c) => ` ${plain(c.name)} `.includes(` ${name} `));
@@ -104,6 +107,7 @@ function describeControl(c: Control): string {
   else if (c.value !== undefined) bits.push(`= "${c.value}"`);
   if (c.chosen) bits.push("(elegido)");
   if (c.options) bits.push(`opciones: ${c.options.map((o) => `"${o}"`).join(", ")}`);
+  if (c.needed) bits.push("(obligatorio)");
   if (c.format) bits.push(`formato ${c.format}`);
   if (c.disabled) bits.push("deshabilitado");
   return bits.join(" ");

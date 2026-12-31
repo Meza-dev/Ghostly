@@ -6,7 +6,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -20,6 +20,17 @@ beforeAll(async () => {
       const go = (to: string, cookie?: string) => res.writeHead(303, { location: to, ...(cookie ? { "set-cookie": cookie } : {}) }).end();
       if (req.url === "/login") return req.method === "POST" ? go("/people", "s=1") : page(`<form method="post"><label>User <input name="u"></label><label>Password <input type="password" name="p"></label><button>Enter</button></form>`);
       if (!req.headers.cookie?.includes("s=1")) return go("/login");
+      if (mode.startsWith("archive")) {
+        if (req.method === "POST") {
+          people = ["Ana"];
+          return go("/people");
+        }
+        const old = req.url?.includes("archived") ? (people.length === 1 && mode !== "archive-loses" ? ["Luis"] : []) : people;
+        // Con un solo registro no hay lista que reconocer: su nombre es nada más que un enlace.
+        if (mode === "archive-link" && req.url?.includes("archived")) return page(`<div><a href="/people/9">${old[0]}</a></div>`);
+        if (mode === "archive-title" && req.url?.includes("archived")) return page(`<title>${old[0]} - Archive</title><p>1 result</p>`);
+        return page(`<a href="/people?archived">Archived</a><table><tr><th>Name</th><th></th></tr>${old.map((p) => `<tr><td>${p}</td><td><form method="post"><button>Archive</button></form></td></tr>`).join("")}</table>`);
+      }
       if (req.method === "POST") {
         saves += 1;
         if (mode === "crash") return page("<h1>Oops</h1>", 500);
@@ -67,6 +78,13 @@ async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe
 }
 
 describe("runCoreFlow", { timeout: 30_000 }, () => {
+  it.each([["archive", "success"], ["archive-link", "success"], ["archive-title", "success"], ["archive-loses", "inconclusive"]] as const)("busca dónde quedó un registro que dejó su lista: %s → %s", async (kind, verdict) => {
+    mode = kind;
+    const archive = { steps: [{ do: "click", on: { name: "Archive", row: "Luis" } }], more: false, expect: [{ kind: "modified", values: ["Luis", "archivado"] }] };
+    const { result, prompts } = await run({ planner: [login, archive, { steps: [{ do: "click", on: { name: "Archived" } }], more: false }], judge: [ok] }, "archive Luis");
+    expect(prompts.some((p) => p.includes('"Luis" ya no está en esta lista'))).toBe(true);
+    expect(result.verdict).toBe(verdict);
+  });
   it("un valor que el objetivo no nombra y no se ve no impide aprobar; uno que sí nombra, lo impide", async () => {
     const withColor = { ...add, steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "fill", on: 2, value: "red" }, { do: "click", on: 3 }] };
     mode = "color";

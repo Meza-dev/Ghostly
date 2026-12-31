@@ -12,7 +12,7 @@ import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
-import { checkExpectations, checkValues, describeChange, diffViews, readView, sameAsBefore, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, leftItsList, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -260,12 +260,16 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
     const lookSteps = new Set<StepResult>();
     let lastLook: StepResult[] = [];
-    /** Hay datos que la lista no muestra: se abre el registro para verlos, sin poder enviar nada. Devuelve lo que se vio. */
-    const lookFor = async (missing: ValueCheck[], changes: Change[]): Promise<Map<ValueCheck, string>> => {
+    /**
+     * Hay datos que la lista no muestra, o registros que dejaron su lista (`moved`): se los busca en la app, sin poder
+     * enviar nada. Devuelve lo que se vio.
+     */
+    const lookFor = async (missing: ValueCheck[], moved: Array<{ e: Expectation; from: Change }>, changes: Change[]) => {
       const found = new Map<ValueCheck, string>();
+      const placed = new Map<Expectation, string>();
       lastLook = [];
-      const home = before.get(changes.find((c) => c.kind === "added" || c.kind === "modified")?.view ?? "")?.url;
-      if (missing.length === 0 || !home) return found;
+      const home = before.get((moved[0]?.from ?? changes.find((c) => c.kind === "added" || c.kind === "modified"))?.view ?? "")?.url;
+      if (missing.length + moved.length === 0 || !home) return { found, placed };
       const record = new Set(changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : [])).map(plain));
       const target = actor.page;
       const readOnly = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) ? route.continue() : route.abort());
@@ -274,12 +278,19 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       await target.route("**/*", readOnly);
       const collect = () => {
         const seen = viewFromScreen(screen, false);
+        // El título de la página y el nombre de un enlace también son datos: la ficha puede no repetirlos en su texto.
+        const lines = [...viewTexts(seen), ...screen.headings, screen.title, ...screen.controls.filter((c) => c.kind === "link").map((c) => c.name)];
+        const echoed = (value: string) => shows(decode(screen.url), value);
         // El formulario de alta tiene los mismos campos, vacíos: solo se le cree al que tiene cargado este registro.
         const loaded = (field: string) => seen.fields.some((f) => f.name !== field && f.value !== "" && record.has(plain(f.value)));
         for (const v of missing) {
           const field = seen.fields.find((f) => f.name === v.field);
           if (field && (shows(field.value, v.value) || loaded(v.field))) found.set(v, field.value);
-          else if (viewTexts(seen).some((t) => shows(t, v.value))) found.set(v, v.value);
+          else if (!echoed(v.value) && lines.some((t) => shows(t, v.value))) found.set(v, v.value);
+        }
+        for (const { e } of screen.url === home ? [] : moved) {
+          const row = lines.find((t) => shows(t, e.values[0] ?? ""));
+          if (row) placed.set(e, row);
         }
       };
       const go = async (steps: CoreStep[]) => {
@@ -294,8 +305,15 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       try {
         if (replay === "complete" && opts.recipe && opts.recipe.look.length > 0) await go(opts.recipe.look.map((s) => toCoreStep(goal, s)));
         const list = missing.map((v) => `"${v.field}" = "${v.value}"`).join(", ");
-        for (let i = 0; i < 2 && found.size < missing.length && callsLeft() > 2; i += 1) {
-          const next = await plan(`Todo lo que pide el objetivo ya se hizo. Falta ver si quedó guardado ${list}, que la lista no muestra. Abrí ese registro con su control para ver el detalle o editarlo; el programa lee el dato y no permite guardar nada. Solo si el registro no tiene ningún control para abrirlo, devolvé "steps": [] y "more": false.`);
+        const gone = moved.map(({ e }) => `"${e.values[0]}"`).join(", ");
+        const question = [
+          "Todo lo que pide el objetivo ya se hizo.",
+          moved.length > 0 ? `${gone} ya no está en esta lista: puede haber pasado a otra pestaña, filtro o estado. Abrí la que lo muestre ahora, sin cambiarlo.` : "",
+          missing.length > 0 ? `Falta ver si quedó guardado ${list}, que la lista no muestra. Abrí ese registro con su control para ver el detalle o editarlo.` : "",
+          'El programa lee el dato y no permite guardar nada. Solo si no hay ningún control para llegar, devolvé "steps": [] y "more": false.',
+        ].filter(Boolean).join(" ");
+        for (let i = 0; i < 2 && found.size + placed.size < missing.length + moved.length && callsLeft() > 2; i += 1) {
+          const next = await plan(question);
           await go(next.steps);
           if (!next.more) break;
         }
@@ -304,7 +322,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       } finally {
         await target.unroute("**/*", readOnly);
       }
-      return found;
+      return { found, placed };
     };
 
     type Facts = { changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
@@ -331,7 +349,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
       const already = changes.length === 0 && sameAsBefore(mine, values);
-      const shown = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), changes);
+      const moved = expected.flatMap((e) => {
+        const from = leftItsList(e, changes);
+        return from ? [{ e, from }] : [];
+      });
+      const { found: shown, placed } = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), moved, changes);
       for (const v of values) {
         const opened = shown.get(v);
         if (opened !== undefined) {
@@ -350,10 +372,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         else bad(`"${v.field}" = "${v.value}" no quedó en ninguna pantalla`, true);
       }
-      for (const { result, unseen, ...e } of expected) {
+      for (const check of expected) {
+        const { result, unseen, ...e } = check;
+        const now = placed.get(check);
         const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);
+        else if (now !== undefined) checks.push(`REVISAR: ${text}. Dejó la lista donde estaba y ahora se ve en ${viewKey(screen.url)}${new URL(screen.url).search}: ${now}`);
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }

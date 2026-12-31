@@ -46,6 +46,16 @@ export const screenKey = (s: Screen): string => JSON.stringify([s.url, s.heading
 const looksOf = (element: ElementHandle<Element>): Promise<string> =>
   element.evaluate((el) => (el.isConnected ? el.outerHTML.replace(/\s(tabindex|aria-activedescendant)="[^"]*"/g, "").replace(/\b[\w-]*(focus|hover|ripple)[\w-]*\b/gi, "") : "")).catch(() => "");
 
+/** Los campos por los que el navegador no dejó enviar el formulario: lo avisa en un globo que no está en la página. */
+const invalidFields = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (!active?.matches("input:invalid, select:invalid, textarea:invalid")) return [];
+    const fields = Array.from((active as HTMLInputElement).form?.elements ?? [active]).filter((e) => e.matches("input:invalid, select:invalid, textarea:invalid")) as HTMLInputElement[];
+    return fields.map((f) => `"${(f.getAttribute("aria-label") || f.labels?.[0]?.textContent || f.placeholder || f.name).replace(/\s+/g, " ").trim()}": ${f.validationMessage}`);
+  }).catch(() => []);
+
 const linesOf = (s: Screen): string[] => [...s.headings, ...s.text, ...s.lists.flatMap((l) => l.rows.map((r) => r.cells.filter(Boolean).join(" | ")))];
 
 export class Actor {
@@ -195,6 +205,10 @@ export class Actor {
         if ("control" in retry && retry.control.value === "") failure = { status: "no-effect", detail: `El campo "${control.name}" no aceptó el valor` };
       }
       ({ sent, changed } = effect());
+    }
+    if (!failure && step.do === "click" && !changed && sent.length === 0 && control?.kind === "button") {
+      const invalid = await invalidFields(this.page);
+      if (invalid.length > 0) failure = { status: "rejected", detail: `El formulario no se envió. ${invalid.join("; ")}` };
     }
     if (!failure && step.do === "click" && !changed && sent.length === 0 && this.dialogs.length === 0 && control && control.kind !== "link") {
       // No salió ningún pedido: repetir el clic no puede duplicar nada.
