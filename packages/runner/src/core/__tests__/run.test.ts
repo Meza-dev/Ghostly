@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -22,16 +22,39 @@ beforeAll(async () => {
       const go = (to: string, cookie?: string) => res.writeHead(303, { location: to, ...(cookie ? { "set-cookie": cookie } : {}) }).end();
       if (req.url === "/login") return req.method === "POST" ? go("/people", "s=1") : page(`<form method="post"><label>User <input name="u"></label><label>Password <input type="password" name="p"></label><button>Enter</button></form>`);
       if (!req.headers.cookie?.includes("s=1")) return go("/login");
+      if (mode.startsWith("private")) {
+        // El alta recuerda la última casilla: que ahí figure marcada no prueba nada del registro.
+        if (req.url === "/new" && req.method === "GET") return page(`<form method="post"><label>Name <input name="name"></label><label><input type="checkbox" name="hidden"${people.length > 2 ? " checked" : ""}> Make person private</label><button>Add</button></form>`);
+        if (req.method === "POST") {
+          people.push(new URLSearchParams(body).get("name") ?? "");
+          return go("/people/Zoe");
+        }
+        if (req.url === "/people/Zoe") return page(`<h1>Zoe</h1>${mode === "private" ? "<span>Private</span>" : ""}<p>No visits yet</p>`);
+        return page(`<a href="/new">New</a><table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table>`);
+      }
+      if (mode === "short") {
+        // Corta el nombre al dar de alta, pero no al editar.
+        if (req.method === "POST") {
+          const sent = new URLSearchParams(body);
+          people = ["Ana", "Luis", req.url === "/people" ? (sent.get("name") ?? "").slice(0, 3) : (sent.get("name") ?? "")];
+          city = sent.get("city") ?? "";
+          return go("/people");
+        }
+        const form = (name: string, at: string, button: string) => `<form method="post"><label>Name <input name="name" value="${name}"></label><label>City <input name="city" value="${at}"></label><button>${button}</button></form>`;
+        if (req.url === "/people/3") return page(form(people[2] ?? "", city, "Save"));
+        return page(`<table><tr><th>Name</th><th>City</th><th></th></tr>${people.map((p, i) => `<tr><td>${p}</td><td>${i === 2 ? city : ""}</td><td><a href="/people/${i + 1}">Edit</a></td></tr>`).join("")}</table>${form("", "", "Add")}`);
+      }
       if (mode.startsWith("archive")) {
         if (req.method === "POST") {
           people = ["Ana"];
           return go("/people");
         }
+        if (req.url?.startsWith("/people/")) return page(`<h1>Luis</h1><p>Status: archived</p>`);
         const old = req.url?.includes("archived") ? (people.length === 1 && mode !== "archive-loses" ? ["Luis"] : []) : people;
         // Con un solo registro no hay lista que reconocer: su nombre es nada más que un enlace.
         if (mode === "archive-link" && req.url?.includes("archived")) return page(`<div><a href="/people/9">${old[0]}</a></div>`);
         if (mode === "archive-title" && req.url?.includes("archived")) return page(`<title>${old[0]} - Archive</title><p>1 result</p>`);
-        return page(`<a href="/people?archived">Archived</a><table><tr><th>Name</th><th></th></tr>${old.map((p) => `<tr><td>${p}</td><td><form method="post"><button>Archive</button></form></td></tr>`).join("")}</table>`);
+        return page(`<a href="/people?archived">Archived</a><table><tr><th>Name</th><th></th></tr>${old.map((p) => `<tr><td>${mode === "archive-own" ? `<a href="/people/${p}">${p}</a>` : p}</td><td><form method="post"><button>Archive</button></form></td></tr>`).join("")}</table>`);
       }
       if (req.method === "POST") {
         saves += 1;
@@ -109,6 +132,31 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     });
     const { result } = await run({ planner: [login, add], judge: [ok] }, "add Zoe", {}, { artifactsDir: tmpdir(), recordVideoOnFailure: true });
     spy.mockRestore();
+    expect(result.verdict).toBe("success");
+  });
+  it.each([["private", "success", "BIEN"], ["private-lost", "inconclusive", "SIN COMPROBAR"]] as const)("una casilla que pide el objetivo se comprueba en el registro: %s → %s", async (kind, verdict, line) => {
+    mode = kind;
+    const open = { steps: [{ do: "click", on: { name: "New" } }], more: true };
+    const create = { steps: [{ do: "fill", on: { name: "Name" }, value: "Zoe" }, { do: "check", on: { name: "Make person private" } }, { do: "click", on: { name: "Add" } }], more: false, expect: [{ kind: "added", values: ["Zoe"] }] };
+    const { result, prompts } = await run({ planner: [login, open, create, { steps: [], more: false }], judge: [ok] }, "add Zoe as a private person");
+    expect(prompts.at(-1)).toContain(`${line}: "Make person private"`);
+    expect(result.verdict).toBe(verdict);
+  });
+  it("si la app guardó otro dato y el agente lo corrigió después, la falla no se tapa", async () => {
+    mode = "short";
+    const create = { steps: [{ do: "fill", on: { name: "Name" }, value: "Zoey" }, { do: "fill", on: { name: "City" }, value: "Salta" }, { do: "click", on: { name: "Add" } }], more: true };
+    const open = { steps: [{ do: "click", on: { name: "Edit", row: "Zoe" } }], more: true };
+    const fix = { steps: [{ do: "fill", on: { name: "Name" }, value: "Zoey" }, { do: "click", on: { name: "Save" } }], more: false, expect: [{ kind: "added", values: ["Zoey"] }] };
+    const { result, prompts } = await run({ planner: [login, create, open, fix], judge: [ok] }, "add Zoey from Salta");
+    expect(prompts.at(-1)).toContain('la app guardó "Zoe" y hubo que corregirlo');
+    expect(result.verdict).toBe("fail-app-bug");
+  });
+  it("un registro que dejó su lista se busca primero por su propio enlace, sin consultar a la IA", async () => {
+    mode = "archive-own";
+    const archive = { steps: [{ do: "click", on: { name: "Archive", row: "Luis" } }], more: false, expect: [{ kind: "modified", values: ["Luis", "archived"] }] };
+    const { result, prompts, roles } = await run({ planner: [login, archive], judge: [ok] }, "archive Luis");
+    expect(roles).toEqual(["planner", "planner", "judge"]);
+    expect(prompts.at(-1)).toContain("ahora se ve en /people/Luis");
     expect(result.verdict).toBe("success");
   });
   it("un valor que el objetivo no nombra y no se ve no impide aprobar; uno que sí nombra, lo impide", async () => {

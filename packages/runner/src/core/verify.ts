@@ -21,7 +21,9 @@ export type Change =
   | { kind: "text"; view: string; from: string[]; to: string[] };
 
 /** Un valor que Ghostly escribió y la app aceptó. `delivered`: consta en el pedido que salió. */
-export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean; by?: StepResult };
+export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean; by?: StepResult;
+  /** Una casilla: se marcó o se desmarcó, no se escribió nada. */
+  mark?: boolean };
 export type ValueCheck = SentValue & {
   /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
   result: "found" | "different" | "not-shown" | "replaced";
@@ -105,8 +107,9 @@ function addPage(lists: View["lists"], before: Screen, after: Screen): void {
 }
 function fieldsOf(screen: Screen): View["fields"] {
   return screen.controls.filter((c) => c.rowId === undefined && !c.secret && (c.value !== undefined || c.checked !== undefined))
-    .map((c) => ({ name: c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : c.checked ? "marcado" : "sin marcar" }));
+    .map((c) => ({ name: c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : markText(c.checked) }));
 }
+const markText = (checked: boolean) => (checked ? "marcado" : "sin marcar");
 
 const rowText = (row: string[]) => row.filter(Boolean).join(" | ");
 const alike = (a: string[], b: string[]) => a.filter((v, i) => v && v === b[i]).length;
@@ -230,6 +233,12 @@ export function sentValues(results: StepResult[]): SentValue[] {
       if (filters) continue;
       if (step.do === "fill" || step.do === "choose") entry(step.value, control.value ?? "");
       else if (control.kind === "radio") entry(control.name, control.checked ? control.name : "");
+      // Una casilla de una fila elige registros; una del formulario es un dato, y a la vista no queda escrito en ningún lado.
+      else if ((step.do === "check" || step.do === "uncheck") && control.rowId === undefined) {
+        const [value, previous] = [step.do === "check", control.checked === true].map(markText) as [string, string];
+        open = open.filter((o) => o.field !== control.name);
+        if (value !== previous) open.push({ field: control.name, value, previous, group, delivered: true, option: true, mark: true });
+      }
     }
     const accepted = r.sent.filter((s) => s.status !== undefined && s.status < 400);
     if (accepted.length > 0) {
@@ -245,6 +254,24 @@ export function sentValues(results: StepResult[]): SentValue[] {
 
 /** Cada dato visible de una lectura, por separado. */
 export const viewTexts = (v: View): string[] => [...v.lists.flatMap((l) => l.rows.map(rowText)), ...v.fields.map((f) => f.value), ...v.text];
+
+/**
+ * Se envió un dato, la app guardó otro y hubo que volver a enviarlo para el mismo registro. Que al final esté bien no
+ * borra la falla: a la persona no le habría quedado lo que escribió.
+ */
+export function sentAgain(sent: SentValue[]): Array<{ first: SentValue; kept: string }> {
+  return sent.flatMap((s) => {
+    const form = s.by?.before;
+    if (s.mark || !s.delivered || s.previous === "" || shows(s.previous, s.value) || !form) return [];
+    const first = sent.find((o) => {
+      if (o.group >= s.group || o.field !== s.field || !o.delivered || plain(o.value) !== plain(s.value)) return false;
+      // El mismo registro: otra vez su ficha, o un formulario que trae cargado otro dato de aquel envío.
+      const mates = sent.filter((m) => m.group === o.group && m !== o && !m.mark && /\p{L}{3}/u.test(m.value));
+      return o.by?.before.url === form.url || mates.some((m) => form.controls.some((c) => c.name === m.field && plain(c.value ?? "") === plain(m.value)));
+    });
+    return first ? [{ first, kept: s.previous }] : [];
+  });
+}
 
 const columnFor = (columns: string[], field: string): number => {
   const f = plain(field);
@@ -268,12 +295,37 @@ function reachedAfter(by: StepResult | undefined, results: StepResult[], after: 
   return after.filter((v) => later.has(v.key));
 }
 
+/** Un texto suelto hecho solo con palabras de la casilla: "Private" para "Make repository private". */
+export const isBadgeOf = (label: string, text: string): boolean => {
+  const own = new Set(plain(label).split(" "));
+  const words = plain(text).split(" ").filter(Boolean);
+  return words.length > 0 && words.every((w) => own.has(w)) && plain(text) !== plain(label) && words.some((w) => w.length > 3);
+};
+
+/** Una casilla se comprueba en el mismo campo del registro ya guardado, o en la etiqueta que la app le pone. */
+function checkMark(s: SentValue, mates: SentValue[], changes: Change[], after: View[], results: StepResult[]): ValueCheck {
+  const typed = mates.filter((m) => !m.mark);
+  // El formulario de alta tiene la misma casilla, pero vacío: solo vale el que tiene cargado este registro.
+  const field = after.filter((v) => typed.length === 0 || typed.some((m) => v.fields.some((f) => f.name === m.field && shows(f.value, m.value))))
+    .flatMap((v) => v.fields).find((f) => f.name === s.field);
+  if (field) return { ...s, result: field.value === s.value ? "found" : "different", seen: field.value };
+  const at = s.by ? results.indexOf(s.by) : -1;
+  const known = new Set(results.slice(0, at + 1).flatMap((r) => [...r.before.text, ...r.before.headings, ...r.before.controls.map((c) => c.name)]).map(plain));
+  const fresh = [
+    ...reachedAfter(s.by, results, after).flatMap((v) => [...v.text, ...v.lists.flatMap((l) => l.rows.flat())]),
+    ...changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : [])),
+  ];
+  if (s.value === markText(true) && fresh.some((t) => !known.has(plain(t)) && isBadgeOf(s.field, t))) return { ...s, result: "found" };
+  return { ...s, result: "not-shown" };
+}
+
 /** Cada valor enviado tiene que verse en los datos que cambiaron. */
 export function checkValues(sent: SentValue[], changes: Change[], after: View[], results: StepResult[] = []): ValueCheck[] {
   const rows = changes.flatMap((c) => (c.kind === "added" ? [{ columns: c.columns, cells: c.row }] : c.kind === "modified" ? [{ columns: c.columns, cells: c.to }] : []));
   const fields = changes.flatMap((c) => (c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
   return sent.map((s): ValueCheck => {
     const mates = sent.filter((o) => o.group === s.group);
+    if (s.mark) return checkMark(s, mates, changes, after, results);
     // La fila de este envío es la que muestra más de sus valores.
     const row = rows.map((r) => ({ r, score: mates.filter((m) => shows(rowText(r.cells), m.value)).length })).sort((a, b) => b.score - a.score)[0];
     const home = row && row.score > 0 ? row.r : undefined;

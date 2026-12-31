@@ -21,6 +21,8 @@ export type RawControl = {
   needed?: true;
   secret?: boolean;
   testId?: string;
+  /** A dónde lleva un enlace de una fila: la ficha de ese registro. */
+  href?: string;
 };
 
 export type RawScan = {
@@ -273,6 +275,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-test") ?? el.getAttribute("data-cy") ?? undefined;
     const control: RawControl = { elementIndex: elements.push(el) - 1, kind, name: nameOf(el, kind) };
     if (row) Object.assign(control, { row: row.text, rowId: row.id });
+    if (row && tag(el) === "a") control.href = (el as HTMLAnchorElement).href;
     if (place) control.place = place;
     if (testId) control.testId = testId;
     if (kind === "field") {

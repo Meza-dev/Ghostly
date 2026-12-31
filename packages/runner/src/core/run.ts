@@ -12,7 +12,7 @@ import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
-import { checkExpectations, leftItsList, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, leftItsList, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -296,7 +296,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const loaded = (field: string) => seen.fields.some((f) => f.name !== field && f.value !== "" && record.has(plain(f.value)));
         for (const v of missing) {
           const field = seen.fields.find((f) => f.name === v.field);
-          if (field && (shows(field.value, v.value) || loaded(v.field))) found.set(v, field.value);
+          if (v.mark) {
+            if (field && loaded(v.field)) found.set(v, field.value);
+          }
+          else if (field && (shows(field.value, v.value) || loaded(v.field))) found.set(v, field.value);
           else if (!echoed(v.value) && lines.some((t) => shows(t, v.value))) found.set(v, v.value);
         }
         for (const { e } of screen.url === home ? [] : moved) {
@@ -314,8 +317,24 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         collect();
       };
+      const pending = () => found.size + placed.size < missing.length + moved.length;
+      /** Enlaces que llevan a la ficha de un registro nombrado en lo esperado: se abren sin preguntarle a nadie. */
+      const own = () => {
+        const wanted = [...moved.map(({ e }) => e), ...(missing.length > 0 ? expect.filter((e) => e.kind === "added" || e.kind === "modified") : [])].map((e) => e.values[0] ?? "");
+        const links = [screen, ...results.map((r) => r.before)].flatMap((s) => s.controls).filter((c) => c.href && sameSite(c.href, input.baseUrl));
+        return new Set(wanted.flatMap((name) => links.find((c) => plain(c.name) === plain(name))?.href ?? []));
+      };
       try {
-        if (replay === "complete" && opts.recipe && opts.recipe.look.length > 0) await go(opts.recipe.look.map((s) => toCoreStep(goal, s)));
+        for (const href of own()) {
+          await target.goto(href, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+          screen = await actor.look();
+          collect();
+        }
+        if (pending() && screen.url !== home) {
+          await target.goto(home, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+          screen = await actor.look();
+        }
+        if (pending() && replay === "complete" && opts.recipe && opts.recipe.look.length > 0) await go(opts.recipe.look.map((s) => toCoreStep(goal, s)));
         const list = missing.map((v) => `"${v.field}" = "${v.value}"`).join(", ");
         const gone = moved.map(({ e }) => `"${e.values[0]}"`).join(", ");
         const question = [
@@ -324,7 +343,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           missing.length > 0 ? `Falta ver si quedó guardado ${list}, que la lista no muestra. Abrí ese registro con su control para ver el detalle o editarlo.` : "",
           'El programa lee el dato y no permite guardar nada. Solo si no hay ningún control para llegar, devolvé "steps": [] y "more": false.',
         ].filter(Boolean).join(" ");
-        for (let i = 0; i < 2 && found.size + placed.size < missing.length + moved.length && callsLeft() > 2; i += 1) {
+        for (let i = 0; i < 2 && pending() && callsLeft() > 2; i += 1) {
           const next = await plan(question);
           await go(next.steps);
           if (!next.more) break;
@@ -356,8 +375,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         problems.push({ text, app });
       };
       const mine = results.filter((r) => !lookSteps.has(r));
-      const values = checkValues(sentValues(mine), changes, after, mine);
+      const sent = sentValues(mine);
+      const values = checkValues(sent, changes, after, mine);
+      for (const { first, kept } of sentAgain(sent)) bad(`se envió "${first.field}" = "${first.value}", la app guardó "${kept}" y hubo que corregirlo con otro envío`, true);
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
+      const asked = (v: ValueCheck) => (v.mark ? plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
       const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
       const already = changes.length === 0 && sameAsBefore(mine, values);
@@ -365,7 +387,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const from = leftItsList(e, changes);
         return from ? [{ e, from }] : [];
       });
-      const { found: shown, placed } = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), moved, changes);
+      const { found: shown, placed } = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered && !(v.mark && proven && !asked(v))), moved, changes);
       for (const v of values) {
         const opened = shown.get(v);
         if (opened !== undefined) {
@@ -377,7 +399,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
         else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
         // Un color o un código que el objetivo no menciona no decide si se cumplió.
-        else if (v.delivered && proven && !inGoal(goal, v.value)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió sin que el objetivo lo pida, y ninguna pantalla recorrida lo muestra`);
+        else if (v.delivered && proven && !asked(v)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió sin que el objetivo lo pida, y ninguna pantalla recorrida lo muestra`);
         else if (v.delivered) {
           checks.push(`SIN COMPROBAR: "${v.field}" = "${v.value}" se envió y la app lo aceptó, pero ninguna pantalla recorrida lo muestra`);
           problems.push({ text: `no se pudo comprobar "${v.field}" = "${v.value}": ninguna pantalla recorrida lo muestra`, app: false });
@@ -476,7 +498,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   const verdictReason = redactOrTruncateText(redactSecretValues(reason)) || undefined;
   const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control, hidesValue(r)));
   emit("judge_verdict", { reason: stopReason, verdict, confidence: verdict === "inconclusive" ? "low" : "high", summary: verdictReason });
-  emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls });
+  emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls, engine: "v3" });
   return {
     ok,
     durationMs: Date.now() - started,
