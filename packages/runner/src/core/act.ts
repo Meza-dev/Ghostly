@@ -15,7 +15,7 @@ export type CoreStep =
   | { do: "unsupported"; what: string; written: Step };
 
 /** Lo que realmente pasó, medido en la página y en la red. */
-export type StepStatus = "done" | "no-effect" | "missing" | "ambiguous" | "covered" | "disabled" | "rejected" | "app-error";
+export type StepStatus = "done" | "no-effect" | "missing" | "ambiguous" | "covered" | "disabled" | "rejected" | "app-error" | /** El navegador no pudo hacer la acción. */ "unusable";
 export type StepResult = {
   step: CoreStep;
   status: StepStatus;
@@ -249,7 +249,7 @@ export class Actor {
         const seen = already ? (await already) || (await this.visible(selector, Math.min(timeoutMs, 1_500))) : await this.visible(selector, timeoutMs);
         if (!seen) failure = { status: "missing", detail: `No apareció ${selector}` };
       }
-      else if (step.do === "press") await this.page.keyboard.press(step.key);
+      else if (step.do === "press") await this.page.keyboard.press(step.key).catch((e: Error) => (failure = { status: "unusable", detail: `No se pudo apretar "${step.key}": ${e.message.split("\n")[0]}` }));
       else await this.page.goto(new URL(step.path, this.opts.baseUrl).toString(), { waitUntil: "domcontentloaded" }).catch((e: Error) => (failure = { status: "app-error", detail: `No se pudo abrir ${step.path}: ${e.message.split("\n")[0]}` }));
     } else {
       const found = await this.locate(step.target);
@@ -296,7 +296,7 @@ export class Actor {
             ? { status: "covered", detail: `Otro elemento tapa "${control.name}"` }
             : step.do === "choose"
                 ? { status: "missing", detail: `"${control.name}" no tiene la opción "${step.value}". Opciones: ${control.options?.join(", ") ?? "ninguna"}` }
-                : { status: "no-effect", detail: `No se pudo usar "${control.name}": ${text.split("\n")[0]}` };
+                : { status: "unusable", detail: `No se pudo usar "${control.name}": ${text.split("\n")[0]}` };
         }
       }
     }

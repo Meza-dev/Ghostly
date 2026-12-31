@@ -55,11 +55,11 @@ const hides = (step: CoreStep, screen: Screen): boolean => {
 function toStep(step: CoreStep, control?: Control, hide = control?.secret === true): Step {
   if (step.do === "press") return { action: "press", key: step.key };
   if (step.do === "open") return { action: "goto", url: step.path };
-  if (step.do === "see") return { action: "waitForSelector", selector: step.selector };
+  if (step.do === "see") return { action: "waitForSelector", selector: step.selector, timeoutMs: step.timeoutMs };
   if (step.do === "unsupported") return step.written;
   const selector = step.target.selector ?? selectorOf(control, step.target.name);
   if (step.do === "fill") return { action: "fill", selector, value: hide ? "[oculto]" : describeTypedValue(step.target.name, step.value) };
-  if (step.do === "choose") return { action: "selectOption", selector, value: step.value };
+  if (step.do === "choose") return { action: "selectOption", selector, value: step.values ?? step.value };
   return { action: step.do, selector };
 }
 
@@ -80,8 +80,8 @@ function fromWritten(step: Step, defaultMs: number): CoreStep {
     default: return { do: step.action, target: at(step.selector) };
   }
 }
-/** El texto que un selector espera leer: `text=Guardado`, `li:has-text("Guardado")`. Uno sin texto solo sirve para esperar. */
-const textIn = (selector: string): string | undefined => (/^text=["']?(.+?)["']?(?:\s*>>.*)?$/i.exec(selector) ?? /(?:has-text|text-is|:text)\(["'](.+?)["']\)/i.exec(selector))?.[1];
+/** El texto de un selector que pide solo un texto, en cualquier parte: `text=Guardado`. Si además dice dónde, verlo en otro lado no alcanza. */
+const textIn = (selector: string): string | undefined => /^text=["']?([^"'>]+)["']?$/i.exec(selector)?.[1];
 
 /**
  * Ejecuta un objetivo. El código lee, actúa, espera y compara los datos; la IA
@@ -253,6 +253,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
     /** Lo que el plan escrito esperaba ver y no apareció. */
     const unmet: string[] = [];
+    /** Clics escritos que no hicieron nada: puede ser una pestaña ya abierta o un botón roto. */
+    const idle: string[] = [];
     /** Pasos del plan escrito que ya no se pudieron hacer. */
     const broken: string[] = [];
     let followed = false;
@@ -268,14 +270,20 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (result.status === "done") continue;
         if (result.status === "app-error") throw new Stopped("app-error");
         if (step.do === "see") {
-          unmet.push(step.selector);
+          const text = textIn(step.selector)?.toLowerCase();
+          // Un aviso que ya se fue cuenta si salió con el paso anterior; uno de antes, no.
+          const read = [...results.slice(-2).flatMap((r) => r.appeared), ...linesOf(screen)];
+          if (!text || !read.some((t) => t.toLowerCase().includes(text))) unmet.push(step.selector);
           continue;
         }
-        // Un clic que no cambia nada (una pestaña ya abierta) no impide seguir con lo que está escrito.
-        if (result.status === "no-effect" && step.do === "click" && next) continue;
+        // Un clic que no cambia nada (una pestaña ya abierta) no impide seguir con lo que está escrito, pero se informa.
+        if (result.status === "no-effect" && step.do === "click" && next) {
+          idle.push(`paso ${i + 1}, ${describeStep(result.step, hidesValue(result))}: ${result.detail}`);
+          continue;
+        }
         if (result.status === "rejected") refused.add(attemptOf(result));
         broken.push(`paso ${i + 1}, ${describeStep(result.step, hidesValue(result))}: ${result.detail}`);
-        const rest = steps.slice(i).map((s) => describeStep(s, "value" in s && describeTypedValue(s.target.name, s.value) !== s.value));
+        const rest = steps.slice(i).map((s) => describeStep(s, isSecret(s)));
         guide = ` Había un plan escrito y desde ahí faltaba: ${rest.join("; ")}. Hacé lo que falte de eso con los controles de esta pantalla, sin agregar nada que el objetivo no pida.`;
         return explain(result);
       }
@@ -450,9 +458,17 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return { found, placed };
     };
 
+    /** Campos del plan que ya se ven y son contraseñas, aunque su selector no lo diga. */
+    const secretAt = new Set<string>();
+    const isSecret = (s: CoreStep) => "value" in s && ((s.target.selector !== undefined && secretAt.has(s.target.selector)) || describeTypedValue(s.target.name, s.value) !== s.value);
+    for (const s of written ?? []) {
+      if (s.do !== "fill" || !s.target.selector) continue;
+      const field = await actor.page.$(s.target.selector).catch(() => null);
+      if ((await field?.getAttribute("type").catch(() => null)) === "password") secretAt.add(s.target.selector);
+    }
     /** Qué datos tienen que cambiar según el objetivo. Se pregunta mientras se siguen los pasos escritos, para no sumar espera. */
     const wantedChanges = written && deps.ask
-      ? ask("planner", EXPECT_SYSTEM_PROMPT, buildExpectPrompt(goal, written, screen)).then((raw) => ({ list: readExpect(raw) }), (error: unknown) => ({ error }))
+      ? ask("planner", EXPECT_SYSTEM_PROMPT, buildExpectPrompt(goal, written, screen, isSecret)).then((raw) => ({ list: readExpect(raw) }), (error: unknown) => ({ error }))
       : undefined;
 
     type Facts = { unseen: string[]; changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
@@ -505,12 +521,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
         if (again) bad(`se puso "${value}", la app aceptó el envío y no quedó; hubo que ponerlo otra vez`, "value" in again.step);
       }
-      for (const selector of unmet) {
-        const text = textIn(selector);
-        if (text && wasRead(text)) checks.push(`BIEN: se vio "${text}"`);
-        else if (text) bad(`el plan esperaba ver "${text}" y no apareció`, false);
-        else checks.push(`REVISAR: el plan esperaba ver ${selector} y no apareció`);
-      }
+      for (const selector of unmet) bad(`el plan esperaba ver ${selector} y no apareció`, false);
+      for (const step of idle) checks.push(`REVISAR: ${step}`);
       for (const { text, met } of conditions) {
         if (met) checks.push(`BIEN: se vio ${text}`);
         // Solo frena si se pidió que se cumplan todas: suelen ser avisos que ya se fueron.
@@ -603,7 +615,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
       const facts = await verify();
       if (!deps.ask) {
-        const problems = [...broken, ...facts.problems.map((p) => p.text)];
+        const problems = [...broken, ...idle, ...(limit ? ["la corrida se cortó antes de terminar el plan"] : []), ...facts.problems.map((p) => p.text)];
         const byApp = facts.problems.some((p) => p.app);
         verdict = problems.length === 0 ? "success" : byApp ? "fail-app-bug" : "inconclusive";
         stopReason = limit ?? "checked";
@@ -626,6 +638,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       stopReason = limit ?? "reviewed";
       reason = final ? [final.summary, final.reason].filter(Boolean).join(" ") : "La revisión final no devolvió una respuesta válida.";
       if (problems) reason += ` Comprobación: ${problems}.`;
+      if (idle.length > 0) reason += ` Del plan escrito, sin efecto: ${idle.join("; ")}.`;
       if (broken.length > 0) reason += ` Del plan escrito ya no se pudo hacer: ${broken.join("; ")}. Desde ahí la IA siguió por su cuenta.`;
       const byAi: Record<Review["verdict"], Verdict> = {
         ok: "success", missing: "fail-agent-lost", "app-failed": "fail-app-bug", "agent-failed": "fail-agent-lost", "goal-impossible": "fail-test-broken", unsure: "inconclusive",
@@ -634,6 +647,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       verdict = final ? byAi[final.verdict] : "inconclusive";
       // Aprobar exige que el código y la IA coincidan.
       if (verdict === "success" && facts.problems.length > 0) verdict = facts.problems.some((p) => p.app) ? "fail-app-bug" : "inconclusive";
+      if (verdict === "success" && written && limit) {
+        verdict = "inconclusive";
+        reason += ` No se aprueba porque la corrida se cortó antes de terminar el plan. ${stopped}`;
+      }
       if (verdict === "success" && !written) recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook, facts.changes);
       break;
     }

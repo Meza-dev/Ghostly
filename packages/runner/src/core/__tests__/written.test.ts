@@ -36,11 +36,11 @@ const PLAN = [
   { action: "selectOption", selector: "#city", value: "2" }, { action: "click", selector: "#save" },
 ];
 const EXPECT = [{ kind: "added", values: ["Ana Gomez", "Lima"] }];
-async function run(url: string, steps: unknown[], ai?: { verdict?: string; steps?: unknown[] }, victory?: Record<string, unknown>) {
+async function run(url: string, steps: unknown[], ai?: { verdict?: string; steps?: unknown[] }, victory?: Record<string, unknown>, maxLoopMs?: number) {
   const prompts: Array<{ role: string; system: string; user: string }> = [];
   const input = safeParseRunInput({ baseUrl: url, steps, defaultTimeoutMs: 3_000 });
   if (!input.success) throw input.error;
-  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal: GOAL, isFullPlan: true, ...(victory ? { victory } : {}) } }, ai ? {
+  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal: GOAL, isFullPlan: true, ...(victory ? { victory } : {}), ...(maxLoopMs ? { maxLoopMs } : {}) } }, ai ? {
     ask: async (role, system, user) => {
       prompts.push({ role, system, user });
       if (role === "judge") return { verdict: ai.verdict ?? "ok", summary: "s", reason: "r" };
@@ -180,4 +180,55 @@ it("una condición de victoria que no se cumple solo frena si se pidió que se c
   expect(JSON.stringify(loose.result.events)).toContain('una dirección con');
   expect(strict.result.ok).toBe(false);
   expect(strict.result.verdictReason).toContain("#nope");
+});
+
+/** Corre lo mismo sin IA y con una IA que dice que está todo bien. */
+async function both(html: string, steps: unknown[], maxLoopMs?: number) {
+  const [a, b] = [await serve(() => ({ html })), await serve(() => ({ html }))];
+  const runs = await Promise.all([run(a.url, steps, undefined, undefined, maxLoopMs), run(b.url, steps, {}, undefined, maxLoopMs)]);
+  a.close();
+  b.close();
+  return runs.map((r) => r.result);
+}
+
+it("un clic escrito que no hace nada se informa, y sin IA no se aprueba", { timeout: 40_000 }, async () => {
+  const [alone, ai] = await both('<h1>Home</h1><button id="dead">Delete</button>', [PLAN[0], { action: "click", selector: "#dead" }, { action: "waitForSelector", selector: "h1" }]);
+  expect(alone?.ok).toBe(false);
+  for (const r of [alone, ai]) expect(r?.verdictReason).toContain('"Delete" no produjo ningún cambio');
+});
+
+it("no aprueba si no aparece un elemento esperado, ni si su texto está en otra parte", { timeout: 60_000 }, async () => {
+  const html = '<p id="status">Status: Pending</p><ul><li>Invoice 7 Paid</li></ul>';
+  const wait = (selector: string) => [PLAN[0], { action: "waitForSelector", selector, timeoutMs: 500 }];
+  const results = [...(await both(html, wait("#toast"))), ...(await both(html, wait('#status:has-text("Paid")')))];
+  expect(results.map((r) => r.ok)).toEqual([false, false, false, false]);
+});
+
+it("no aprueba un plan que se cortó por tiempo", { timeout: 40_000 }, async () => {
+  const results = await both("<h1>Home</h1>", PLAN, 1);
+  expect(results.map((r) => [r.ok, r.stopReason])).toEqual([[false, "time-exhausted"], [false, "time-exhausted"]]);
+  expect(results[0]?.verdictReason).toContain("se cortó");
+});
+
+it("guarda el plan de forma que se pueda repetir: opciones múltiples y tiempo de espera", { timeout: 40_000 }, async () => {
+  const [r] = await both('<select id="tags" aria-label="Tags" multiple><option value="1">A</option><option value="2">B</option></select>', [
+    PLAN[0], { action: "selectOption", selector: "#tags", value: ["1", "2"] }, { action: "waitForSelector", selector: "#tags", timeoutMs: 700 },
+  ]);
+  const chunk = r?.events.find((e) => e.type === "plan_chunk")?.payload as { steps: unknown[] };
+  expect(chunk.steps[1]).toMatchObject({ value: ["1", "2"] });
+  expect(chunk.steps[2]).toMatchObject({ timeoutMs: 700 });
+});
+
+it("una tecla que no existe hace fallar ese paso, no la corrida", { timeout: 40_000 }, async () => {
+  const [r] = await both("<h1>Home</h1>", [PLAN[0], { action: "press", key: "NoSuchKey" }]);
+  expect(r).toMatchObject({ ok: false });
+  expect(r?.steps[1]).toMatchObject({ action: "press", ok: false });
+});
+
+it("una contraseña que ya está en pantalla no se manda a la IA aunque su selector no lo diga", { timeout: 40_000 }, async () => {
+  const app = await serve(() => ({ html: '<input type="password" id="f2" aria-label="Enter it">' }));
+  const { prompts } = await run(app.url, [PLAN[0], { action: "fill", selector: "#f2", value: "Zq9!vault" }], {});
+  app.close();
+  expect(prompts.length).toBeGreaterThan(0);
+  expect(JSON.stringify(prompts)).not.toContain("Zq9!vault");
 });

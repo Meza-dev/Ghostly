@@ -164,14 +164,24 @@ export function ranOnCoreV3(events: ReadonlyArray<{ type: string; payload: unkno
 }
 
 /** Los pasos tal como llegaron en un plan ya escrito (MCP). Vacío si la corrida no salió de uno. */
-export function writtenPlanOf(events: ReadonlyArray<{ type: string; payload: unknown }>): Step[] {
+export function writtenPlanOf(events: ReadonlyArray<{ type: string; payload: unknown; stepIndex?: number }>): Step[] {
   const chunk = events.find((e) => e.type === "plan_chunk" && (e.payload as { written?: unknown } | null)?.written === true);
   const steps = (chunk?.payload as { steps?: unknown } | undefined)?.steps;
   if (!Array.isArray(steps)) return [];
-  return (steps as Array<Step & { description?: string }>).map(({ description: _description, ...step }) => step as Step);
+  // El plan se guarda antes de saber qué campos son contraseñas; el paso ya hecho sí lo sabe.
+  const done = new Map<number, Step>();
+  for (const e of events) {
+    const step = (e.payload as { step?: Step } | null)?.step;
+    if ((e.type === "step_success" || e.type === "step_failure") && e.stepIndex !== undefined && step) done.set(e.stepIndex, step);
+  }
+  return (steps as Array<Step & { description?: string }>).map(({ description: _description, ...raw }, i) => {
+    const step = raw as Step;
+    const real = done.get(i);
+    return step.action === "fill" && real?.action === "fill" && real.selector === step.selector ? { ...step, value: real.value } : step;
+  });
 }
 
 /** Las contraseñas se guardan tapadas: para repetir, la persona tiene que volver a escribirlas. */
 export function hasHiddenValue(goal: string): boolean {
-  return goal.includes("[REDACTED]");
+  return /\[REDACTED\]|\[oculto\]|… \(recortado: /.test(goal);
 }

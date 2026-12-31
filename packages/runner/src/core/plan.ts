@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { describeTypedValue } from "../assist/redaction.js";
 import { alreadyThere, describeScreen, targetOf, type Screen, type Target } from "./screen.js";
 import type { Expectation } from "./verify.js";
 
@@ -150,10 +149,10 @@ export const readExpect = (raw: unknown): Expectation[] => {
   const parsed = z.object({ expect: expectSchema }).safeParse(raw);
   return parsed.success ? parsed.data.expect : [];
 };
-export const buildExpectPrompt = (goal: string, steps: CoreStep[], screen: Screen): string => [
+export const buildExpectPrompt = (goal: string, steps: CoreStep[], screen: Screen, hides: (step: CoreStep) => boolean): string => [
   `OBJETIVO: ${goal}`,
   "",
-  `PASOS ESCRITOS:\n${steps.map((s, i) => `${i + 1}. ${describeStep(s, "value" in s && describeTypedValue(s.target.name, s.value) !== s.value)}`).join("\n")}`,
+  `PASOS ESCRITOS:\n${steps.map((s, i) => `${i + 1}. ${describeStep(s, hides(s))}`).join("\n")}`,
   "",
   `PRIMERA PANTALLA:\n${describeScreen(screen).slice(0, 10_000)}`,
 ].join("\n");
