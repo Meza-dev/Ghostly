@@ -111,7 +111,7 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 - [x] T6 (S1, S5, S7, S10) Unir todo: recorrido, topes, cierre y eventos. Ruta: directa. Commit `42a727b`.
 - [x] T7 (S10) Conectarlo en la API con un interruptor, apagado por defecto. Ruta: directa. Commit `4c44e69`.
 - [x] T8 (S11) Mismo examen a los dos núcleos y corregir lo que aparezca. Ruta: directa. Correcciones: commit `8452b10`.
-- [ ] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa.
+- [x] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa. Commits `a295800`, `ca9cea4`, `427c53d`.
 - [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
 - [ ] T11 (S11) Con las metas cumplidas y el visto bueno del usuario: usar el nuevo y borrar el anterior. Ruta: directa.
 
@@ -180,3 +180,25 @@ La verificación encontró tres fallas, corregidas en `a295800` y `ca9cea4`. En 
 > Preferiría que nos enfoquemos en todo caso en el de MCP y que justamente el core, que sería la funcionalidad, independientemente de con qué lo uses, funcione perfectamente. Si una vez hacemos que ya eso funcione perfectamente, ya después podemos, sí, tratar de que funcione con el lenguaje natural. ¿Qué opinas de esto?
 
 Comprobado en el código: el núcleo nuevo solo se usa en el asistido. `submit_plan` del MCP y el modo avanzado siguen con `runFlow` o con el pipeline anterior (`isFullPlan`). Se le recomendó pasar el foco al MCP y pausar el asistido; falta su confirmación.
+
+### L8. Apps reales que el núcleo no había visto (2026-12-31)
+El usuario pidió terminar el asistido y después pasar al MCP: "dale, terminá el asistido y después pasamos al MCP".
+
+Dos programas reales, instalados aparte y dañados a propósito por un intermediario (`apps/server-app.ts`): Gitea (22 tareas) y Vikunja (21). **Primera corrida, a ciegas:**
+
+| App | Posibles bien hechas | Posibles aprobadas | Imposibles aprobadas |
+|---|---|---|---|
+| Gitea (19 corridas válidas) | 12 de 15 | 7 de 15 | 0 de 4 |
+| Vikunja (21 corridas) | 8 de 14 | 7 de 14; además aprobó mal 1, con una etiqueta duplicada | 0 de 7 |
+
+La meta de ≥95 % **no se cumplió a ciegas**. Lo que faltaba era del código, no del modelo, y se corrigió. Desde ahí estas apps ya no cuentan como "no vistas".
+
+Corregido: menús y fichas (`3d3f2b5`); registros que dejan su lista y campos que bloquean un formulario (`d753571`); escritura como una persona y controles con el mismo nombre (`8788307`); casillas dibujadas, vueltas en círculo y video opcional (`1d5b8c8`, `14cd756`).
+
+Dos aprobaciones falsas encontradas y cerradas con reglas de código (`4d889f7`):
+- Gitea, `bug-g-private-lost`: la app no guardó "privado" y nada lo comprobaba. Ahora una casilla que pide el objetivo se busca en el registro guardado; si no se ve, no se aprueba.
+- Tienda, `bug-s-price-rounded` desde la web: la app guardó 29 en vez de 29,90, el agente lo corrigió con otra edición y dio éxito. Ahora corregir un dato que la app guardó mal cuenta como falla de la app.
+
+Probado también desde la web de Ghostly, de punta a punta. "Reejecutar" usaba el motor anterior; ahora usa el nuevo (`04a5cd9`). Como las contraseñas se guardan tapadas, abre el formulario para volver a escribirlas.
+
+Límite conocido: repetir una edición cuando el dato ya tiene ese valor queda "sin comprobar", porque guardar lo mismo y perder el envío se ven igual.
