@@ -26,6 +26,20 @@ console.info = (line: unknown) => {
 trace("start");
 const expected = await expectedData(task);
 trace("expected ready");
+// EVAL_REPLAY=1 measures repeating: first a normal run on a healthy app, then the same goal with what that run saved.
+const replaying = process.env.EVAL_REPLAY === "1";
+let saved: unknown;
+if (replaying) {
+  const healthy = await task.start(true);
+  const { runCoreFlow, readRecipe } = await import(process.env.EVAL_RUNNER ?? "../../packages/runner/dist/index.js");
+  const input = safeParseRunInput({ baseUrl: healthy.base, steps: [{ action: "goto", url: "/" }], headless: true });
+  const { assist: a, assistV2: b } = loadConfig();
+  const first = await runCoreFlow({ ...input.data, assist: { v2: true, goal: task.goal, maxLoopMs: 300_000 } }, { ask: createAsk({ llmTimeoutMs: a.llmTimeoutMs, chunkSize: b.chunkSize, lang: "es" }), log: () => {} });
+  // Same trip as the database: to text and back, with its checks.
+  saved = first.recipe && readRecipe(JSON.parse(JSON.stringify(first.recipe)), task.goal);
+  await healthy.close();
+  calls.length = 0;
+}
 const app = await task.start();
 trace("app ready");
 const { assist, assistV2: v2 } = loadConfig();
@@ -43,7 +57,7 @@ if (process.env.EVAL_CORE === "v3") try {
   run = await runCoreFlow({ ...parsed.data, assist: { v2: true, goal, victory: { textIncludes: [task.successText] }, maxLoopMs: 300_000 } }, {
     ask: createAsk(options),
     log: (type: string, details?: unknown) => { trace(type + " " + JSON.stringify(details).slice(0, 900)); events.push({ at: Date.now() - start, type, details }); },
-  });
+  }, saved ? { recipe: saved } : {});
 } catch (e) {
   error = e instanceof Error ? e.stack : String(e);
 } else try {
@@ -74,7 +88,7 @@ const outage = run?.stopReason === "ai-provider-failed" || (!run && !calls.some(
 print("RESULT " + JSON.stringify({
   id: task.id, app: task.app, model: process.env.ASSIST_LLM_MODEL, successText: task.successText, achievable: task.achievable, dataOk, done: dataOk && task.achievable,
   approved: run?.ok === true, verdict: run?.verdict ?? "crashed", reason: run?.verdictReason ?? error, stop: run?.stopReason,
-  outage, configTouched: app.configTouched(), seconds, steps: run?.steps?.length ?? 0,
+  ...(replaying ? { saved: Boolean(saved), replay: run?.replay } : {}), outage, configTouched: app.configTouched(), seconds, steps: run?.steps?.length ?? 0,
   cost: calls.reduce((n, c) => n + (c.usage?.cost ?? 0), 0),
   aiCalls: calls.length,
   tokens: calls.reduce((n, c) => n + (c.usage?.total_tokens ?? 0), 0),
