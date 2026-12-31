@@ -1,5 +1,6 @@
 // Runs one task like the web app does (first look, first plan, assisted run) and prints one JSON line.
-import { captureRecon, runAssistedFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
+import { readFileSync } from "node:fs";
+import { captureRecon, runAssistedFlow, runFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
 import { loadConfig } from "../../apps/api/src/config.js";
 import { createAsk, createHealer, createJudge, createStrategist } from "../../apps/api/src/services/assist-orchestrator.js";
 import { exam, expectedData, sameData } from "./exam.js";
@@ -50,8 +51,35 @@ const events: unknown[] = [];
 const start = Date.now();
 let run: any;
 let error: string | undefined;
+// EVAL_PLAN measures a plan already written, as submit_plan sends it: "replay" is its default, "assisted" is assistV2.
+// EVAL_PLANS is the file that record-plan.ts filled.
+const planMode = process.env.EVAL_PLAN;
+const written = planMode ? readFileSync(process.env.EVAL_PLANS!, "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((p) => p.id === task.id)?.steps : undefined;
+if (planMode && !written) throw new Error(`No plan for ${task.id}`);
+if (planMode) try {
+  const parsed = safeParseRunInput({ baseUrl: app.base, steps: written, headless: true, captureScreenshotAfterEachStep: false });
+  if (!parsed.success) throw new Error(`Invalid plan: ${parsed.error.message}`);
+  if (planMode === "replay") {
+    run = await runFlow(parsed.data, {});
+    const failed = run.steps.find((s: any) => !s.ok);
+    run.verdict ??= run.ok ? "pass" : "fail";
+    run.verdictReason ??= failed ? `step ${failed.index} ${failed.action}: ${failed.error}` : undefined;
+  } else run = await runAssistedFlow({
+    ...parsed.data,
+    assist: {
+      v2: true, goal, isFullPlan: true, victory: { textIncludes: [task.successText] },
+      maxHealingAttemptsPerStep: v2.healingAttempts, observerMaxNodes: v2.observerMaxNodes, maxHorizons: v2.maxHorizons, stepsPerHorizon: v2.stepsPerHorizon,
+      maxLoopMs: v2.maxLoopMs, modalLoaderMaxWaitMs: v2.modalLoaderMaxWaitMs, memoryMode: v2.memoryMode,
+    },
+  } as never, {
+    strategist, healer: createHealer(options), judge: createJudge(options),
+    log: (type: string, details?: unknown) => { events.push({ at: Date.now() - start, type, details }); },
+  });
+} catch (e) {
+  error = e instanceof Error ? e.message : String(e);
+}
 // EVAL_CORE=v3 measures the new core. EVAL_RUNNER can point to a separate build, so both can be measured at the same time.
-if (process.env.EVAL_CORE === "v3") try {
+else if (process.env.EVAL_CORE === "v3") try {
   const { runCoreFlow } = await import(process.env.EVAL_RUNNER ?? "../../packages/runner/dist/index.js");
   const parsed = safeParseRunInput({ baseUrl: app.base, steps: [{ action: "goto", url: "/" }], headless: true });
   run = await runCoreFlow({ ...parsed.data, assist: { v2: true, goal, victory: { textIncludes: [task.successText] }, maxLoopMs: 300_000 } }, {
