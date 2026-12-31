@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -32,6 +32,8 @@ beforeAll(async () => {
         if (req.url === "/people/Zoe") return page(`<h1>Zoe</h1>${mode === "private" ? "<span>Private</span>" : ""}<p>No visits yet</p>`);
         return page(`<a href="/new">New</a><table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table>`);
       }
+      // Dos páginas que se enlazan y nunca se ven iguales: muestran cuántas veces se abrieron.
+      if (mode === "clock") return page(`<p>Opened ${(saves += 1)} times</p><a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
       if (mode === "short") {
         // Corta el nombre al dar de alta, pero no al editar.
         if (req.method === "POST") {
@@ -117,6 +119,12 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const lost = await run({ planner: [login, around], judge: [{ ...ok, verdict: "agent-failed" }] }, "archive Luis");
     expect(warned(lost.prompts)).toBe(1);
     expect(lost.result.verdict).toBe("fail-agent-lost");
+  });
+  it("reconoce la vuelta entre dos páginas aunque su texto cambie", async () => {
+    mode = "clock";
+    const to = (name: string) => ({ steps: [{ do: "click", on: { name } }], more: true });
+    const { prompts } = await run({ planner: [login, to("Visits"), to("People"), to("Visits")], judge: [{ ...ok, verdict: "agent-failed" }] });
+    expect(prompts.map((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).indexOf(true)).toBe(4);
   });
   it("si la máquina no puede grabar video, la prueba se hace igual", async () => {
     const launch = chromium.launch.bind(chromium);

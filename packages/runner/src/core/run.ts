@@ -234,7 +234,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         // Dar vueltas entre las mismas pantallas no avanza: se le avisa una vez, y a la segunda se termina.
         const walk = `${screenKey(screen)}${JSON.stringify(next.steps)}`;
-        if (next.steps.length > 0 && walked.has(walk)) {
+        // Ir de una página a otra y volver es una vuelta aunque la página haya cambiado algún texto.
+        const trip = `${screen.url} ${JSON.stringify(next.steps)}`;
+        const from = screen.url;
+        if (next.steps.length > 0 && (walked.has(walk) || walked.has(trip))) {
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
           why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar. Probá otro camino: un menú, más opciones, editar u otra sección.`;
           continue;
@@ -264,6 +267,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           continue;
         }
         walked.add(walk);
+        if (screen.url !== from) walked.add(trip);
         if (!next.more) return "Se hicieron todos los pasos planeados.";
         why = "Los pasos anteriores se hicieron. Esta es la pantalla nueva: seguí con lo que falta.";
       }
