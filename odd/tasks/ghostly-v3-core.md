@@ -115,9 +115,9 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 - [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
 - [ ] T11 (S11) Con las metas cumplidas y el visto bueno del usuario: usar el nuevo y borrar el anterior. Ruta: directa.
 - [x] T12 (S11) Medir cómo funciona hoy el MCP con planes ya escritos, sin IA y con IA. Ruta: directa. Commits `3a8c47c`, `deb9975`, `d717b98`. Resultados en L10.
-- [ ] T13 (S1, S4, S10) Conectar el núcleo nuevo a los planes escritos: respeta los pasos; si uno falla porque la pantalla cambió, busca cómo seguir y lo informa. Ruta: directa.
-- [ ] T14 (S10) Devolver hechos por `get_run`: qué paso falló, por qué, y qué dato no quedó como se envió. Ruta: directa.
-- [ ] T15 (S11) Medir de nuevo con los mismos planes. Meta: 0 aprobaciones falsas y ≥95 % de las posibles. Ruta: directa.
+- [x] T13 (S1, S4, S10) Conectar el núcleo nuevo a los planes escritos: respeta los pasos; si uno falla porque la pantalla cambió, busca cómo seguir y lo informa. Ruta: directa. Commit `5a0ceb0`.
+- [x] T14 (S10) Devolver hechos por `get_run`: qué paso falló, por qué, y qué dato no quedó como se envió. Ruta: directa. Commit `2770673`.
+- [x] T15 (S11) Medir de nuevo con los mismos planes. Meta: 0 aprobaciones falsas y ≥95 % de las posibles. Ruta: directa. Commit `5a0ceb0`; resultados en L11.
 
 ## Log
 
@@ -243,3 +243,26 @@ Causas vistas:
 Cuatro de estos planes se enviaron además por el servidor MCP y la API reales, en los dos modos (`mcp-check.ts`, sin video porque acá falta ffmpeg): aprobado o no coincidió en los 8 casos.
 
 Visto de paso, sin tocar: `apiKeyMiddleware` solo acepta la clave de `~/.ghostly/auth.json`, así que las claves creadas en la web se rechazan siempre.
+
+### L11. El MCP con el núcleo nuevo (2026-12-31)
+> dale, conectá el motor nuevo al MCP
+
+- `submit_plan` siempre manda el objetivo y `isFullPlan`. La API sigue esos pasos con el núcleo nuevo. Si un paso no se puede hacer, la IA sigue desde ahí y el motivo nombra el paso. A un plan seguido entero no se le agregan pasos.
+- `assistV2: false`, no tener IA configurada o `ASSIST_V2_ENABLED=false`: se siguen los pasos y se comprueban los datos por código, sin revisar cambios que el objetivo no pide.
+- `ASSIST_CORE=v2` vuelve al motor anterior.
+- `get_run` devuelve `data` (`wrong`, `unproven`, `right`, `changes`), los pasos que fallaron con su motivo, y por qué se cayó una corrida que no empezó.
+- "Reejecutar" en la web repite los pasos del plan escrito; con instrucciones nuevas parte del objetivo.
+- Subir archivos no se hace todavía: se informa como paso que falló. Falta decidir desde qué carpeta se permite.
+
+Mismos 109 planes de L10, una corrida cada uno, commit `5a0ceb0`:
+
+| Modo | Posibles bien hechas | Bien hechas y aprobadas | Aprobadas sin estar hechas | Imposibles aprobadas | Mediana | Costo |
+|---|---|---|---|---|---|---|
+| Con IA (por defecto) | 77 de 77 | 76 de 77 | 0 | 0 de 32 | 9,6 s | US$0,0004 |
+| Sin IA | 75 de 77 | 71 de 77 | 0 | 15 de 32 | 7,3 s | 0 |
+| Con IA, un paso con selector vencido | 77 de 77 | 77 de 77 | 0 | 0 de 32 | 20 s | US$0,0008 |
+
+- La que faltó (`look-v-priority`): un pedido que la app manda sola mientras se espera contaba como envío. Corregido en `2770673`; repetida 3 veces, aprobada las 3.
+- Selector vencido: en cada plan se cambió el último clic o elección por un selector que no existe.
+- 9 corridas más por el servidor MCP y la API reales (6 normales, 2 con selector vencido, 1 sin IA): las 9 dieron lo esperado.
+- Límite: son las mismas apps con las que se desarrolló. La app reservada (T10) sigue sin medirse.

@@ -340,10 +340,11 @@ runRouter.post("/run", async (c) => {
 
   let assistV2: z.infer<typeof assistV2Schema> | undefined;
   if (body.assist !== undefined) {
-    if (!appConfig.assistV2.enabled) {
+    const parsedAssist = assistV2Schema.safeParse(body.assist);
+    // Con el asistido apagado, un plan ya escrito igual corre: no necesita la IA.
+    if (!appConfig.assistV2.enabled && !(parsedAssist.success && parsedAssist.data.isFullPlan)) {
       return c.json({ ok: false, error: msg("plan.assistV2Disabled", lang) }, 409);
     }
-    const parsedAssist = assistV2Schema.safeParse(body.assist);
     if (!parsedAssist.success) {
       return c.json({ ok: false, error: msg("run.invalidAssist", lang), details: parsedAssist.error.flatten() }, 400);
     }
@@ -361,6 +362,7 @@ runRouter.post("/run", async (c) => {
             ? { modalLoaderMaxWaitMs: assistV2.modalLoaderMaxWaitMs }
             : {}),
           ...(assistV2.memoryMode ? { memoryMode: assistV2.memoryMode } : {}),
+          ...(assistV2.ai !== undefined ? { ai: assistV2.ai } : {}),
         },
       };
     }
@@ -453,6 +455,9 @@ runRouter.post("/run", async (c) => {
       let replayedFromMemory = false;
       let assistedResultForMemoryGuard: AssistedRunResult | undefined;
       const useCoreV3 = assistV2 !== undefined && appConfig.assistCore === "v3";
+      // Un plan ya escrito (submit_plan) se sigue tal cual: no necesita la IA para arrancar ni una corrida guardada.
+      const isFullPlan = assistV2?.isFullPlan === true;
+      const withoutAi = isFullPlan && (assistV2?.ai === false || !appConfig.assistV2.enabled || !isLlmProviderConfigured());
       const logAssistEvent = (message: string, details?: Record<string, unknown>) => {
         // eslint-disable-next-line no-console
         console.log(`[assist-run v2] ${message}`, details ?? {});
@@ -468,9 +473,6 @@ runRouter.post("/run", async (c) => {
         });
       };
       if (assistV2 && useCoreV3) {
-        // Un plan ya escrito (submit_plan) se sigue tal cual: no necesita la IA para arrancar ni una corrida guardada.
-        const isFullPlan = assistV2.isFullPlan === true;
-        const withoutAi = isFullPlan && (assistV2.ai === false || !isLlmProviderConfigured());
         const ask = withoutAi ? undefined : createAsk({ llmTimeoutMs: appConfig.assist.llmTimeoutMs, chunkSize: appConfig.assistV2.chunkSize, lang });
         const memoryMode = isFullPlan ? "off" : assistV2.memoryMode ?? appConfig.assistV2.memoryMode;
         const memoryKey = { userId: user.id, project, baseUrl: parsed.data.baseUrl, goal: assistV2.goal };
@@ -497,7 +499,7 @@ runRouter.post("/run", async (c) => {
             await deleteCoreRecipe(memoryKey).catch(() => undefined);
           }
         }
-      } else if (assistV2) {
+      } else if (assistV2 && !withoutAi) {
         const strategist = createStrategist({
           llmTimeoutMs: appConfig.assist.llmTimeoutMs,
           chunkSize: appConfig.assistV2.chunkSize,

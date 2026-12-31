@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   },
   runCoreFlow: vi.fn(),
   runAssistedFlow: vi.fn(),
+  runFlow: vi.fn(),
   captureRecon: vi.fn(),
   aiReady: vi.fn(() => true),
   finalizeRun: vi.fn(async () => undefined),
@@ -46,6 +47,7 @@ vi.mock("@ghostly-io/runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@ghostly-io/runner")>()),
   runCoreFlow: mocks.runCoreFlow,
   runAssistedFlow: mocks.runAssistedFlow,
+  runFlow: mocks.runFlow,
   captureRecon: mocks.captureRecon,
 }));
 
@@ -58,6 +60,7 @@ beforeEach(() => {
   mocks.aiReady.mockReturnValue(true);
   mocks.getCoreRecipe.mockResolvedValue(undefined);
   mocks.runAssistedFlow.mockResolvedValue(result);
+  mocks.runFlow.mockResolvedValue(result);
 });
 
 async function start(assist: Record<string, unknown> = {}) {
@@ -163,4 +166,20 @@ it("una corrida que se cae antes de empezar guarda el motivo", async () => {
   mocks.runCoreFlow.mockRejectedValue(new Error("browser missing\nlong help"));
   await start({ isFullPlan: true });
   expect(mocks.finalizeRun).toHaveBeenCalledWith(expect.objectContaining({ status: "fail", verdict: "inconclusive-environment", verdictReason: "browser missing" }));
+});
+
+it("sin IA, un plan escrito también corre con el asistido apagado y con el motor anterior", async () => {
+  mocks.config.assistCore = "v3";
+  mocks.config.assistV2.enabled = false;
+  try {
+    await start({ isFullPlan: true });
+    expect(mocks.runCoreFlow.mock.calls[0]?.[1].ask).toBeUndefined();
+  } finally {
+    mocks.config.assistV2.enabled = true;
+  }
+  mocks.config.assistCore = "v2";
+  mocks.finalizeRun.mockClear();
+  await start({ isFullPlan: true, ai: false });
+  expect(mocks.runAssistedFlow).not.toHaveBeenCalled();
+  expect(mocks.runFlow).toHaveBeenCalledOnce();
 });

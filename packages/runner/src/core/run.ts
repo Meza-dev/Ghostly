@@ -260,7 +260,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     let guide = "";
     /** Sigue el plan escrito tal como está. Devuelve por qué hay que seguir de otra forma, o nada si se hizo entero. */
     const follow = async (steps: CoreStep[]): Promise<string | undefined> => {
-      emit("plan_chunk", { steps: steps.map((s) => ({ ...toStep(s, undefined, hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: false, reason: "Plan escrito: se siguen sus pasos." });
+      emit("plan_chunk", { steps: steps.map((s) => ({ ...toStep(s, undefined, hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: false, reason: "Plan escrito: se siguen sus pasos.", written: true });
       for (const [i, step] of steps.entries()) {
         const next = steps[i + 1];
         if (next?.do === "see") actor.watchFor(next.selector, next.timeoutMs);
@@ -462,7 +462,16 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     const entered = (r: StepResult, value: string) =>
       r.status === "done" && r.control?.kind !== "link" && ("value" in r.step ? plain(r.step.value ?? "") === plain(value) : "target" in r.step && r.step.target !== undefined && plain(r.step.target.name) === plain(value));
     const acceptedAfter = (at: number) => results.slice(at).some((r) => r.sent.some((s) => s.status !== undefined && s.status < 400));
+    const victory = input.assist?.victory;
+    /** Si un texto apareció tras algún paso o está en la pantalla. */
+    const wasRead = (text: string) => [...results.flatMap((r) => r.appeared), ...linesOf(screen)].some((t) => t.toLowerCase().includes(text.toLowerCase()));
     const verify = async (): Promise<Facts> => {
+      // Se mira antes de recargar nada: es la pantalla donde terminaron los pasos.
+      const conditions = await Promise.all([
+        ...(victory?.selectorVisible ?? []).map(async (s) => ({ text: `el elemento ${s}`, met: await actor.page.locator(s).first().isVisible().catch(() => false) })),
+        ...(victory?.urlIncludes ?? []).map(async (u) => ({ text: `una dirección con "${u}"`, met: [actor.page.url(), ...results.map((r) => r.after.url)].some((x) => x.includes(u)) })),
+        ...(victory?.mustAll ? victory.textIncludes ?? [] : []).map(async (t) => ({ text: `"${t}"`, met: wasRead(t) })),
+      ]);
       const wanted = await wantedChanges;
       if (wanted && "error" in wanted) throw wanted.error;
       if (wanted && expect.length === 0) expect = wanted.list;
@@ -498,10 +507,15 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
       for (const selector of unmet) {
         const text = textIn(selector);
-        const read = [...results.flatMap((r) => r.appeared), ...linesOf(screen)];
-        if (text && read.some((t) => t.toLowerCase().includes(text.toLowerCase()))) checks.push(`BIEN: se vio "${text}"`);
+        if (text && wasRead(text)) checks.push(`BIEN: se vio "${text}"`);
         else if (text) bad(`el plan esperaba ver "${text}" y no apareció`, false);
         else checks.push(`REVISAR: el plan esperaba ver ${selector} y no apareció`);
+      }
+      for (const { text, met } of conditions) {
+        if (met) checks.push(`BIEN: se vio ${text}`);
+        // Solo frena si se pidió que se cumplan todas: suelen ser avisos que ya se fueron.
+        else if (victory?.mustAll) bad(`tenía que verse ${text} y no se vio`, false);
+        else checks.push(`REVISAR: se esperaba ver ${text} y no se vio`);
       }
       const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
@@ -557,7 +571,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     };
 
     const review = async (facts: Facts, stopped: string): Promise<Review | undefined> => {
-      const wanted = input.assist?.victory?.textIncludes ?? [];
+      const wanted = victory?.textIncludes ?? [];
       const seen = wanted.filter((t) => results.some((r) => r.step.do !== "fill" && r.appeared.some((a) => a.toLowerCase().includes(t.toLowerCase()))));
       const hint = wanted.length > 0 ? `PISTA DEL USUARIO: esperaba ver ${wanted.map((t) => `"${t}"`).join(", ")}; ${seen.length > 0 ? `apareció ${seen.map((t) => `"${t}"`).join(", ")}` : "no apareció"}. Es una pista, no una prueba.` : undefined;
       const user = buildReviewerPrompt({ goal, results, stopped, changes: facts.changes.map(describeChange), checks: facts.checks, screen, ...(hint ? { hint } : {}) });

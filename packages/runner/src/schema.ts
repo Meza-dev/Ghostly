@@ -123,6 +123,7 @@ export type AssistedMeta = {
     maxLoopMs?: number;
     modalLoaderMaxWaitMs?: number;
     memoryMode?: "off" | "runtime" | "adaptive";
+    ai?: boolean;
   };
 };
 

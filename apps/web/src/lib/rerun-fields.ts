@@ -163,6 +163,14 @@ export function ranOnCoreV3(events: ReadonlyArray<{ type: string; payload: unkno
   return events.some((e) => e.type === "run_end" && (e.payload as { engine?: unknown } | null)?.engine === "v3");
 }
 
+/** Los pasos tal como llegaron en un plan ya escrito (MCP). Vacío si la corrida no salió de uno. */
+export function writtenPlanOf(events: ReadonlyArray<{ type: string; payload: unknown }>): Step[] {
+  const chunk = events.find((e) => e.type === "plan_chunk" && (e.payload as { written?: unknown } | null)?.written === true);
+  const steps = (chunk?.payload as { steps?: unknown } | undefined)?.steps;
+  if (!Array.isArray(steps)) return [];
+  return (steps as Array<Step & { description?: string }>).map(({ description: _description, ...step }) => step as Step);
+}
+
 /** Las contraseñas se guardan tapadas: para repetir, la persona tiene que volver a escribirlas. */
 export function hasHiddenValue(goal: string): boolean {
   return goal.includes("[REDACTED]");

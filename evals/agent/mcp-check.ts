@@ -17,7 +17,7 @@ const call = async (name: string, args: Record<string, unknown>) => JSON.parse((
 const { apiKey } = JSON.parse(readFileSync(`${process.env.HOME}/.ghostly/auth.json`, "utf8"));
 const project = await (await fetch(`${apiUrl}/v1/projects`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": apiKey }, body: JSON.stringify({ label: "mcp-check", color: "#22c55e" }) })).json() as { id: string };
 
-const plans = readFileSync(new URL("./plans.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const plans = readFileSync(process.env.EVAL_PLANS ?? new URL("./plans.jsonl", import.meta.url), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 for (const id of ids) {
   const task = exam.find((t) => t.id === id)!;
   const app = await task.start();

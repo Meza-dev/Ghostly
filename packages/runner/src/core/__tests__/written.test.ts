@@ -36,11 +36,11 @@ const PLAN = [
   { action: "selectOption", selector: "#city", value: "2" }, { action: "click", selector: "#save" },
 ];
 const EXPECT = [{ kind: "added", values: ["Ana Gomez", "Lima"] }];
-async function run(url: string, steps: unknown[], ai?: { verdict?: string; steps?: unknown[] }) {
+async function run(url: string, steps: unknown[], ai?: { verdict?: string; steps?: unknown[] }, victory?: Record<string, unknown>) {
   const prompts: Array<{ role: string; system: string; user: string }> = [];
   const input = safeParseRunInput({ baseUrl: url, steps, defaultTimeoutMs: 3_000 });
   if (!input.success) throw input.error;
-  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal: GOAL, isFullPlan: true } }, ai ? {
+  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal: GOAL, isFullPlan: true, ...(victory ? { victory } : {}) } }, ai ? {
     ask: async (role, system, user) => {
       prompts.push({ role, system, user });
       if (role === "judge") return { verdict: ai.verdict ?? "ok", summary: "s", reason: "r" };
@@ -168,4 +168,16 @@ it("un pedido que la app manda sola mientras se espera no cuenta como un envío"
   const { result } = await run(app.url, [PLAN[0], { action: "waitForSelector", selector: "text=Ready" }]);
   app.close();
   expect(result).toMatchObject({ ok: true });
+});
+
+it("una condición de victoria que no se cumple solo frena si se pidió que se cumplan todas", { timeout: 60_000 }, async () => {
+  const conditions = { selectorVisible: ["#nope"], urlIncludes: ["?ok"] };
+  const [a, b] = [await serve(customers().page), await serve(customers().page)];
+  const [loose, strict] = await Promise.all([run(a.url, PLAN, {}, conditions), run(b.url, PLAN, {}, { ...conditions, mustAll: true })]);
+  a.close();
+  b.close();
+  expect(loose.result.ok).toBe(true);
+  expect(JSON.stringify(loose.result.events)).toContain('una dirección con');
+  expect(strict.result.ok).toBe(false);
+  expect(strict.result.verdictReason).toContain("#nope");
 });

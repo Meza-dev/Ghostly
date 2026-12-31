@@ -6,7 +6,7 @@ import { useLanguage } from "../context/language-context";
 import { useRunStream } from "../hooks/use-run-stream";
 import { apiFetch, getToken } from "../lib/api";
 import { artifactUrl as buildArtifactUrl } from "../lib/artifact-url";
-import { appendInstructionsToGoal, buildOverriddenSteps, deriveEditableFillFields, hasHiddenValue, ranOnCoreV3, type RunDraft } from "../lib/rerun-fields";
+import { appendInstructionsToGoal, buildOverriddenSteps, deriveEditableFillFields, hasHiddenValue, ranOnCoreV3, writtenPlanOf, type RunDraft } from "../lib/rerun-fields";
 import { loadUiPrefs } from "../lib/ui-prefs";
 import { getUserGroupMeta, getUserVerdictGroup } from "../lib/verdict";
 import { AddInstructionsModal } from "./add-instructions-modal";
@@ -284,7 +284,9 @@ export function RunDetail() {
     const coreGoal = goal && coreV3 && !valueOverrides
       ? (extraInstructions ? appendInstructionsToGoal(goal, extraInstructions) : goal)
       : undefined;
-    if (coreGoal && hasHiddenValue(coreGoal)) {
+    // Un plan escrito se repite con sus mismos pasos; con instrucciones nuevas ya no alcanza y se parte del objetivo.
+    const written = coreGoal && !extraInstructions ? writtenPlanOf(mergedEvents) : [];
+    if (coreGoal && (hasHiddenValue(coreGoal) || hasHiddenValue(JSON.stringify(written)))) {
       setDraft(draftOf(coreGoal));
       return;
     }
@@ -304,11 +306,11 @@ export function RunDetail() {
         body.baseUrl = run.baseUrl;
         body.steps = buildOverriddenSteps(replaySteps, valueOverrides, run.baseUrl);
       } else if (coreGoal) {
-        const { isFullPlan: _isFullPlan, ...config } = run.assisted?.assistConfig ?? {};
+        const { isFullPlan: _isFullPlan, ai, ...config } = run.assisted?.assistConfig ?? {};
         body.baseUrl = run.baseUrl;
-        body.steps = [{ action: "goto", url: getInitialGotoFromBaseUrl(run.baseUrl) }];
+        body.steps = written.length > 0 ? written : [{ action: "goto", url: getInitialGotoFromBaseUrl(run.baseUrl) }];
         body.assisted = { ...run.assisted, goal: coreGoal };
-        body.assist = { ...config, v2: true, goal: coreGoal };
+        body.assist = { ...config, v2: true, goal: coreGoal, ...(written.length > 0 ? { isFullPlan: true, ...(ai === false ? { ai } : {}) } : {}) };
       } else {
         const assistConfig = run.assisted?.assistConfig;
         const inheritedIsFullPlan =
