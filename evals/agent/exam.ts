@@ -2,12 +2,14 @@
 import { startGitea } from "./apps/gitea.js";
 import { startPlayground } from "./apps/playground.js";
 import { startStockroom } from "./apps/stockroom.js";
+import { startVikunja } from "./apps/vikunja.js";
 import { giteaTasks } from "./gitea-tasks.js";
 import { stockroomTasks } from "./stockroom-tasks.js";
+import { vikunjaTasks } from "./vikunja-tasks.js";
 import { successText, tasks as playgroundTasks } from "./tasks.js";
 
 export type RunningApp = { base: string; close: () => Promise<unknown>; readData: () => unknown; solve: () => Promise<void>; configTouched: () => boolean };
-export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
+export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea" | "vikunja"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
 
 export const exam: ExamTask[] = [
   ...playgroundTasks.map((t): ExamTask => ({
@@ -23,11 +25,16 @@ export const exam: ExamTask[] = [
       return { ...app, solve: () => app.solve(t.posts), configTouched: () => false };
     },
   })),
-  // Only when its folder is given: it needs a binary that is not part of this repository.
+  // Only when their folder is given: they need a program that is not part of this repository.
   ...(process.env.EVAL_GITEA ? giteaTasks : []).map((t): ExamTask => ({
     id: t.id, app: "gitea", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
     achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
     start: async (healthy) => { const app = await startGitea(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
+  })),
+  ...(process.env.EVAL_VIKUNJA ? vikunjaTasks : []).map((t): ExamTask => ({
+    id: t.id, app: "vikunja", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
+    achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
+    start: async (healthy) => { const app = await startVikunja(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
   })),
 ];
 
