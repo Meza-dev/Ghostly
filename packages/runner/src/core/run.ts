@@ -136,6 +136,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     const walked = new Set<string>();
     /** Por pantalla, los controles que ya hicieron dar una vuelta: no se vuelven a ofrecer hasta que se guarde algo. */
     const loops = new Map<string, Set<string>>();
+    /** Cuántas veces se hizo cada ida a otra página, y adónde llevó. Volver una vez para probar otro camino es normal. */
+    const trips = new Map<string, { page: string; how: string; to: string; times: number }>();
 
     /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
     const fresh = new Map<string, Promise<View | undefined>>();
@@ -155,8 +157,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
     /** `spent`: controles que ya llevaron a dar una vuelta. No se le ofrecen a la IA, porque explicárselo no alcanza. */
     const plan = async (why: string, spent = new Set<string>()): Promise<Plan> => {
-      const tired = loops.get(screen.url);
+      const tired = loops.get(viewKey(screen.url));
       const offered = { ...screen, controls: screen.controls.filter((c) => !spent.has(plain(c.name)) && !tired?.has(plain(c.name))) };
+      const tried = [...trips.values()].filter((t) => t.page === viewKey(screen.url)).map((t) => `${t.how} (llevó a ${t.to})`);
+      if (tried.length > 0) why = `${why} Desde esta pantalla ya probaste: ${tried.join("; ")}. Si no sirvió, probá otro camino.`;
       let note = why;
       const here = new Set(screen.lists.flatMap((l) => l.rows.map((r) => r.cells.join("|"))));
       const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
@@ -189,6 +193,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         fresh.clear();
         walked.clear();
         loops.clear();
+        trips.clear();
       }
       screen = result.after;
       remember(screen);
@@ -251,11 +256,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         // Ir de una página a otra y volver es una vuelta aunque la página haya cambiado algún texto.
         const trip = `${screen.url} ${next.steps.map((s) => describeStep(s, false)).join(", ")}`;
         const from = screen.url;
-        if (next.steps.length > 0 && (walked.has(walk) || walked.has(trip))) {
+        const how = next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ");
+        if (next.steps.length > 0 && (walked.has(walk) || (trips.get(trip)?.times ?? 0) > 1)) {
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
-          why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar: no lo repitas, eso solo abre otra página. Elegí un control distinto de ESTA pantalla: un botón de más acciones u opciones, un menú, editar u otra sección.`;
+          why = `Ya hiciste ${how} desde esta misma pantalla y volviste a ella sin avanzar: no lo repitas, eso solo abre otra página. Elegí un control distinto de ESTA pantalla: un botón de más acciones u opciones, un menú, editar u otra sección. No cierres, borres ni cambies nada que el objetivo no pida.`;
           spent = new Set(next.steps.flatMap((s) => ("target" in s ? [plain(s.target.name)] : [])));
-          loops.set(screen.url, new Set([...(loops.get(screen.url) ?? []), ...spent]));
+          loops.set(viewKey(screen.url), new Set([...(loops.get(viewKey(screen.url)) ?? []), ...spent]));
           continue;
         }
         // Misma pantalla y misma respuesta: insistir no cambia nada.
@@ -282,8 +288,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           why = explain(trouble);
           continue;
         }
-        walked.add(walk);
-        if (screen.url !== from) walked.add(trip);
+        if (screen.url === from) walked.add(walk);
+        else if (next.steps.length > 0) {
+          // Las idas y vueltas entre páginas se cuentan aparte, y se avisan antes de cortar.
+          asked.delete(signature);
+          trips.set(trip, { page: viewKey(from), how, to: screen.title || viewKey(screen.url), times: (trips.get(trip)?.times ?? 0) + 1 });
+        }
         if (!next.more) return "Se hicieron todos los pasos planeados.";
         why = "Los pasos anteriores se hicieron. Esta es la pantalla nueva: seguí con lo que falta.";
       }

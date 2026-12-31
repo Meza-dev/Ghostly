@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "city-first" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -34,6 +34,7 @@ beforeAll(async () => {
       }
       // Dos páginas que se enlazan y nunca se ven iguales: muestran cuántas veces se abrieron.
       if (mode === "clock") return page(`<p>Opened ${(saves += 1)} times</p><a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
+      if (mode === "still") return page(`<a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
       // Pierde la ciudad al dar de alta y la guarda al editar.
       if (mode === "city-first") {
         const form = (name: string, at: string, button: string) => `<form method="post"><label>Name <input name="name" value="${name}"></label><label>City <input name="city" value="${at}"></label><button>${button}</button></form>`;
@@ -135,11 +136,13 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect(offered.join()).not.toContain('"Archived"');
     expect(lost.result.verdict).toBe("fail-agent-lost");
   });
-  it("reconoce la vuelta entre dos páginas aunque su texto cambie", async () => {
-    mode = "clock";
+  it.each(["clock", "still"] as const)("reconoce la vuelta entre dos páginas y avisa antes de cortar, cambie o no su texto: %s", async (kind) => {
+    mode = kind;
     const to = (name: string) => ({ steps: [{ do: "click", on: { name } }], more: true });
-    const { prompts } = await run({ planner: [login, to("Visits"), to("People"), to("Visits")], judge: [{ ...ok, verdict: "agent-failed" }] });
-    expect(prompts.map((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).indexOf(true)).toBe(4);
+    const { prompts } = await run({ planner: [login, to("Visits"), to("People"), to("Visits"), to("People"), to("Visits")], judge: [{ ...ok, verdict: "agent-failed" }] });
+    expect(prompts.map((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).indexOf(true)).toBe(6);
+    // Al volver ya sabe qué probó desde ahí y adónde lo llevó.
+    expect(prompts[3]).toContain('Desde esta pantalla ya probaste: clic en "Visits" (llevó a /visits)');
   });
   it("si la máquina no puede grabar video, la prueba se hace igual", async () => {
     const launch = chromium.launch.bind(chromium);
