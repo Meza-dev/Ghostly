@@ -16,6 +16,8 @@ calls = collections.defaultdict(lambda: [0, 0, 0, 0.0])
 for r in valid:
     for c in r["calls"]:
         x = calls[c["role"]]; x[0] += 1; x[1] += c.get("ms") is None; x[2] += c.get("ms") or 0; x[3] += (c.get("usage") or {}).get("cost") or 0
+n = sorted(len(r["calls"]) for r in valid)
+print(f"AI calls per run: median={st.median(n):.0f} avg={sum(n)/len(n):.1f} max={n[-1]}")
 for role, (n, bad, ms, cost) in calls.items(): print(f"{role:11} calls={n} failed={bad} seconds={ms/1000:.0f} cost={cost:.3f}")
 if "-v" in sys.argv:
     by = collections.defaultdict(list)

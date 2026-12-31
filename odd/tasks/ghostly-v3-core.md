@@ -103,7 +103,7 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 
 ## Tasks
 
-- [ ] T1 (S11, S12) Ampliar el examen: segunda app, app reservada, conteo de consultas. Ruta: directa.
+- [x] T1 (S11, S12) Ampliar el examen: segunda app (`apps/stockroom.ts`, 27 tareas) y conteo de consultas. La app reservada se elige recién en T10, para no verla antes. `npm run check`: 67 tareas, 0 problemas. Ruta: directa.
 - [ ] T2 (S2) Pantalla como lista numerada, con tablas y localizadores. Ruta: directa.
 - [ ] T3 (S4) Ejecutor con resultados medidos y envíos sin duplicar. Ruta: directa.
 - [ ] T4 (S6) Datos antes y después, comprobaciones y lista de cambios. Ruta: directa.

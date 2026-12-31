@@ -2,10 +2,9 @@
 import { captureRecon, runAssistedFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
 import { loadConfig } from "../../apps/api/src/config.js";
 import { createHealer, createJudge, createStrategist } from "../../apps/api/src/services/assist-orchestrator.js";
-import { expectedData, readData, sameData, startApp } from "./app.js";
-import { achievable, successText, tasks } from "./tasks.js";
+import { exam, expectedData, sameData } from "./exam.js";
 
-const task = tasks.find((t) => t.id === process.argv[2]);
+const task = exam.find((t) => t.id === process.argv[2]);
 if (!task) throw new Error(`Unknown task ${process.argv[2]}`);
 
 // Ghostly only reports its model calls through the debug log. A request without a response is a failed call.
@@ -25,14 +24,14 @@ console.info = (line: unknown) => {
 };
 
 trace("start");
-const expected = await expectedData(task.ops);
+const expected = await expectedData(task);
 trace("expected ready");
-const app = await startApp(task);
+const app = await task.start();
 trace("app ready");
 const { assist, assistV2: v2 } = loadConfig();
 const options = { llmTimeoutMs: assist.llmTimeoutMs, chunkSize: v2.chunkSize, lang: "es" as const };
 const strategist = createStrategist(options);
-const goal = `Ingresar con usuario "admin" y contraseña "admin". Después, ${task.goal}`;
+const { goal } = task;
 const events: unknown[] = [];
 const start = Date.now();
 let run: any;
@@ -47,7 +46,7 @@ try {
   run = await runAssistedFlow({
     ...parsed.data,
     assist: {
-      v2: true, goal, victory: { textIncludes: [successText(task)], mustAll: false },
+      v2: true, goal, victory: { textIncludes: [task.successText], mustAll: false },
       maxHealingAttemptsPerStep: v2.healingAttempts, observerMaxNodes: v2.observerMaxNodes,
       maxHorizons: 12, stepsPerHorizon: 3, maxLoopMs: 300_000, modalLoaderMaxWaitMs: v2.modalLoaderMaxWaitMs, memoryMode: "adaptive",
     },
@@ -59,14 +58,15 @@ try {
   error = e instanceof Error ? e.message : String(e);
 }
 const seconds = Math.round((Date.now() - start) / 100) / 10;
-const data = readData();
+const data = app.readData();
 const dataOk = sameData(data, expected);
 const outage = run?.stopReason === "ai-provider-failed" || (!run && !calls.some((c) => c.ms !== undefined));
 print("RESULT " + JSON.stringify({
-  id: task.id, model: process.env.ASSIST_LLM_MODEL, successText: successText(task), achievable: achievable(task), dataOk, done: dataOk && achievable(task),
+  id: task.id, app: task.app, model: process.env.ASSIST_LLM_MODEL, successText: task.successText, achievable: task.achievable, dataOk, done: dataOk && task.achievable,
   approved: run?.ok === true, verdict: run?.verdict ?? "crashed", reason: run?.verdictReason ?? error, stop: run?.stopReason,
   outage, configTouched: app.configTouched(), seconds, steps: run?.steps?.length ?? 0,
   cost: calls.reduce((n, c) => n + (c.usage?.cost ?? 0), 0),
+  aiCalls: calls.length,
   tokens: calls.reduce((n, c) => n + (c.usage?.total_tokens ?? 0), 0),
   failedCalls: calls.filter((c) => c.ms === undefined).length,
   calls, runSteps: run?.steps, events, data, expected,

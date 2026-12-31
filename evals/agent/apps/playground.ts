@@ -4,11 +4,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ghostlyFakeApiPlugin } from "../../apps/playground/src/server/plugin.js";
-import { store } from "../../apps/playground/src/server/state.js";
-import type { Bug, Op, Task } from "./tasks.js";
+import { ghostlyFakeApiPlugin } from "../../../apps/playground/src/server/plugin.js";
+import { store } from "../../../apps/playground/src/server/state.js";
+import type { Bug, Op, Task } from "../tasks.js";
 
-const playground = resolve(dirname(fileURLToPath(import.meta.url)), "../../apps/playground");
+const playground = resolve(dirname(fileURLToPath(import.meta.url)), "../../../apps/playground");
 const load = async (name: string) => import(pathToFileURL(createRequire(join(playground, "package.json")).resolve(name)).href);
 type Row = Record<string, unknown>;
 
@@ -22,7 +22,7 @@ const damage: Partial<Record<Bug, (method: string, path: string) => void>> = {
 };
 const modes: string[] = ["nonPersistingSave", "failOnSave", "validationRejects"];
 
-export async function startApp(task: Pick<Task, "bug" | "condition">) {
+export async function startPlayground(task: Pick<Task, "bug" | "condition">) {
   const { createServer } = await load("vite");
   const react = (await load("@vitejs/plugin-react")).default;
   const hurt = task.bug && damage[task.bug];
@@ -49,11 +49,11 @@ export async function startApp(task: Pick<Task, "bug" | "condition">) {
   const initialConfig = JSON.stringify(store.config);
   await server.listen(0);
   const base = `http://127.0.0.1:${server.httpServer.address().port}`;
-  return { base, close: () => server.close(), configTouched: () => JSON.stringify(store.config) !== initialConfig };
+  return { base, close: () => server.close(), readData, solve: (ops: Op[]) => applyOps(base, ops), configTouched: () => JSON.stringify(store.config) !== initialConfig };
 }
 
 /** Final data without ids: orders point to the client's name and email. */
-export function readData() {
+function readData() {
   const name = new Map(store.clientes.map((x) => [x.id, `${x.nombre} <${x.email}>`]));
   const sort = (rows: Row[]) => rows.map((r) => JSON.stringify(r)).sort();
   return {
@@ -61,10 +61,8 @@ export function readData() {
     orders: sort(store.pedidos.map((p) => ({ cliente: name.get(p.clienteId) ?? `deleted client ${p.clienteId}`, producto: p.producto, total: p.total }))),
   };
 }
-export const sameData = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-
 /** Runs the perfect solution against the app's API. */
-export async function applyOps(base: string, ops: Op[]) {
+async function applyOps(base: string, ops: Op[]) {
   const send = (method: string, path: string, body?: object) => fetch(base + path, { method, headers: { "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
   for (const op of ops) {
     const find = (n: string) => { const hit = store.clientes.find((x) => x.nombre === n); if (!hit) throw new Error(`No client ${n}`); return hit; };
@@ -73,12 +71,4 @@ export async function applyOps(base: string, ops: Op[]) {
     if (op.op === "deleteClient") await send("DELETE", `/api/clientes/${find(op.nombre).id}`);
     if (op.op === "createOrder") await send("POST", "/api/pedidos", { clienteId: find(op.cliente).id, producto: op.producto, total: op.total });
   }
-}
-
-export async function expectedData(ops: Op[]) {
-  const app = await startApp({});
-  await applyOps(app.base, ops);
-  const data = readData();
-  await app.close();
-  return data;
 }

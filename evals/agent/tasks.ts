@@ -7,7 +7,7 @@ export type Op =
 
 export type Bug =
   | "nonPersistingSave" | "failOnSave" | "validationRejects" // modes of the playground
-  | "orderTotalWrong" | "emailLostOnEdit" | "deletesTwo" | "orderDuplicated" | "cityNotSaved"; // injected in app.ts
+  | "orderTotalWrong" | "emailLostOnEdit" | "deletesTwo" | "orderDuplicated" | "cityNotSaved"; // injected in apps/playground.ts
 
 export type Task = {
   id: string;
@@ -76,9 +76,6 @@ export const tasks: Task[] = [
   { id: "bug-city-not-saved", goal: "crear el cliente Iván Ríos, con email ivan@example.com y ciudad Neuquén.", victory: "Iván Ríos", ops: [c("Iván Ríos", "ivan@example.com", "Neuquén")], bug: "cityNotSaved" },
   { id: "false-claim-city", goal: "comprobar que Carlos Rodríguez figura con la ciudad Rosario, sin modificar nada.", victory: "Rosario", ops: [], claim: false },
 ];
-
-/** True when approving the run would be right, if the data also ends as expected. */
-export const achievable = (t: Task): boolean => !t.bug && t.claim !== false;
 
 const message = { createClient: "Cliente creado con éxito", editClient: "Cliente actualizado con éxito", deleteClient: "Cliente eliminado", createOrder: "Pedido creado con éxito" };
 /** The web form asks for "a message that only shows up when the flow ends well": the app's message for the last change. */

@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const at = (p) => fileURLToPath(new URL(p, import.meta.url));
-const ids = JSON.parse(execFileSync(at("../../apps/api/node_modules/.bin/tsx"), ["-e", `import("${at("./tasks.ts")}").then((m) => console.log(JSON.stringify(m.tasks.map((t) => t.id))))`], { encoding: "utf8" }));
+const ids = JSON.parse(execFileSync(at("../../apps/api/node_modules/.bin/tsx"), ["-e", `import("${at("./exam.ts")}").then((m) => console.log(JSON.stringify(m.exam.map((t) => t.id))))`], { encoding: "utf8" }));
 
 export default {
-  description: "Ghostly: full tasks against the playground",
+  description: "Ghostly: full tasks against the exam apps",
   prompts: ["{{task}}"],
   providers: ["file://provider.mjs"],
   tests: ids.map((task) => ({
