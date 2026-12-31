@@ -40,7 +40,11 @@ export function nextPageControl(screen: Screen, visited: Set<string>): Control |
   return loose.filter((c) => /^\d{1,3}$/.test(c.name) && c.name !== "1" && !visited.has(c.name)).sort((a, b) => Number(a.name) - Number(b.name))[0];
 }
 
-export const screenKey = (s: Screen): string => JSON.stringify([s.url, s.headings, s.controls.map((c) => [c.kind, c.name, c.row, c.value, c.checked, c.disabled]), s.lists, s.text, s.covered]);
+export const screenKey = (s: Screen): string => JSON.stringify([s.url, s.headings, s.controls.map((c) => [c.kind, c.name, c.row, c.value, c.checked, c.disabled, ...(c.chosen ? ["elegido"] : [])]), s.lists, s.text, s.covered]);
+
+/** Cómo está dibujado un control, sin las marcas de que tiene el foco. Vacío si ya no está en la página. */
+const looksOf = (element: ElementHandle<Element>): Promise<string> =>
+  element.evaluate((el) => (el.isConnected ? el.outerHTML.replace(/\s(tabindex|aria-activedescendant)="[^"]*"/g, "").replace(/\b[\w-]*(focus|hover|ripple)[\w-]*\b/gi, "") : "")).catch(() => "");
 
 const linesOf = (s: Screen): string[] => [...s.headings, ...s.text, ...s.lists.flatMap((l) => l.rows.map((r) => r.cells.filter(Boolean).join(" | ")))];
 
@@ -121,6 +125,7 @@ export class Actor {
     let before: Screen;
     let control: Control | undefined;
     let failure: { status: StepStatus; detail: string } | undefined;
+    let touched: { element: ElementHandle<Element>; looks: string } | undefined;
 
     if (step.do === "press" || step.do === "open") {
       before = (await readScreen(this.page)).screen;
@@ -152,6 +157,7 @@ export class Actor {
             await element.setChecked(on, { timeout: 1_500 }).catch(() => element.click({ timeout, force: true }));
           }
         };
+        if (step.do === "click") touched = { element, looks: await looksOf(element) };
         if (!usable) failure = { status: "disabled", detail: `"${control.name}" está deshabilitado` };
         else try {
           await act();
@@ -170,6 +176,11 @@ export class Actor {
     let after = (await readScreen(this.page)).screen;
     const effect = () => ({ sent: this.watch.sent.slice(sentBefore), changed: screenKey(before) !== screenKey(after) });
     let { sent, changed } = effect();
+    // Marcar una opción de un menú puede verse solo en el dibujo: otro clic la desmarcaría.
+    if (!changed && touched) {
+      const now = await looksOf(touched.element);
+      if (now !== "" && now !== touched.looks) changed = true;
+    }
 
     if (!failure && step.do === "fill" && control) {
       const now = findControl(after, targetOf(before, control));

@@ -11,6 +11,8 @@ export type RawControl = {
   place?: string;
   value?: string;
   checked?: boolean;
+  /** Una opción de menú o un botón que quedó elegido, aunque no sea una casilla. */
+  chosen?: true;
   options?: string[];
   /** Tipo de campo que exige un formato: email, number, date. */
   format?: string;
@@ -280,6 +282,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       control.options = options.slice(0, 80).map((o) => clean(o.textContent, 80));
     }
     if (kind === "check" || kind === "radio") control.checked = inputValue(el) === "[x]";
+    const on = (name: string) => el.getAttribute(name) === "true";
+    if (kind === "button" && (on("aria-checked") || on("aria-selected") || on("aria-pressed") || /(^|\s)(is-)?checked(\s|$)/.test(el.getAttribute("class") ?? ""))) control.chosen = true;
     if (input.disabled || el.getAttribute("aria-disabled") === "true") control.disabled = true;
     controls.push(control);
   }

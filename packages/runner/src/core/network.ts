@@ -21,6 +21,13 @@ const CHANGES_DATA = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Una consulta colgada (long polling) no puede frenar la corrida para siempre. */
 const STALE_MS = 15_000;
 
+/**
+ * Un archivo (script, imagen, fuente) que no responde en este tiempo no frena la pantalla. El navegador
+ * nunca avisa que terminó el script de un worker compartido, el de los avisos en vivo.
+ */
+const SILENT_FILE_MS = 4_000;
+const FILES = new Set(["script", "image", "font", "media", "stylesheet", "manifest", "texttrack"]);
+
 /** Una consulta idéntica que se repite sola es un sondeo de fondo, no algo que la pantalla esté esperando. */
 const POLL_REPEATS = 3;
 const POLL_WINDOW_MS = 12_000;
@@ -28,6 +35,8 @@ const POLL_WINDOW_MS = 12_000;
 /** Registra los pedidos de la página: qué se envió, qué respondió la app y si todavía falta algo. */
 export class NetworkWatch {
   private readonly pending = new Map<Request, number>();
+  /** Archivos que ya se quedaron sin responder una vez: no se los vuelve a esperar. */
+  private readonly silent = new Set<string>();
   private readonly starts = new Map<string, number[]>();
   /** Pedidos que pueden modificar datos, en orden. */
   readonly sent: Exchange[] = [];
@@ -63,7 +72,12 @@ export class NetworkWatch {
   }
   busy(): boolean {
     const now = Date.now();
-    return Array.from(this.pending).some(([req, since]) => now - since < STALE_MS && !this.polled(req, now));
+    return Array.from(this.pending).some(([req, since]) => now - since < STALE_MS && !this.polled(req, now) && !this.isSilent(req, now - since));
+  }
+  private isSilent(req: Request, waited: number): boolean {
+    if (!FILES.has(req.resourceType())) return false;
+    if (waited >= SILENT_FILE_MS) this.silent.add(req.url());
+    return this.silent.has(req.url());
   }
   private polled(req: Request, now: number): boolean {
     if (req.method() !== "GET") return false;

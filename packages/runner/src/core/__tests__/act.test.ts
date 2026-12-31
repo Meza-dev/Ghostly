@@ -57,6 +57,23 @@ describe("Actor", () => {
     expect(posts).toHaveLength(1);
   });
 
+  it("no se queda esperando el script de un worker compartido, que nunca termina", async () => {
+    const a = await open(`<script>new SharedWorker("/w.js")</script><button onclick="location.href='/?'+Date.now()">Recargar</button>`);
+    await a.perform(click("Recargar"));
+    const start = Date.now();
+    expect((await a.perform(click("Recargar"))).status).toBe("done");
+    expect(Date.now() - start).toBeLessThan(3_500);
+  }, 20_000);
+
+  it("marca una vez una opción de menú que solo cambia de dibujo, y la muestra elegida", async () => {
+    const a = await open(`<div role="option" class="item" style="cursor:pointer" onclick="this.classList.toggle('checked')">bug</div>`);
+    const result = await a.perform(click("bug"));
+    expect(result).toMatchObject({ status: "done", after: { controls: [{ name: "bug", chosen: true }] } });
+    const b = await open(`<div role="option" class="item" onclick="this.classList.toggle('on')">bug</div>`);
+    expect((await b.perform(click("bug"))).status).toBe("done");
+    expect(await b.page.locator(".on").count()).toBe(1);
+  });
+
   it("informa un clic sin efecto después de un segundo intento", async () => {
     const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
     expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });

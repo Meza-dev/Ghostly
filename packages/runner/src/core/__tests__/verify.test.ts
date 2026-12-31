@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
 import { checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
 
@@ -21,6 +22,11 @@ describe("diffViews", () => {
       '[/products] Se modificó "Hammer": Price: "$14.50" → "$15.75"', "[/products] Se agregó: Name: Wrench | Price: $29.90 | Stock: 16", "[/products] Se quitó: Name: Tape | Price: $6.25 | Stock: 120",
     ]);
     expect(diffViews(view([hammer, tape]), view([tape, hammer]))).toEqual([]);
+  });
+  it("no confunde filas nuevas con las que ya estaban, aunque todas empiecen con una casilla", () => {
+    const row = (title: string, age: string) => ["[ ]", title, "opened by", age, "demo"];
+    const changes = diffViews(view([row("Dark mode", "1 minute ago"), row("Login", "1 minute ago")]), view([row("Wishlist", "now"), row("Dark mode", "2 minutes ago"), row("Login", "2 minutes ago")]));
+    expect(changes.map((c) => [c.kind, "row" in c ? c.row[1] : "to" in c ? c.to[1] : ""])).toEqual([["modified", "Dark mode"], ["modified", "Login"], ["added", "Wishlist"]]);
   });
   it("reconoce la misma fila aunque cambien casi todos sus datos", () => {
     expect(diffViews(view([hammer]), view([["Hammer", "$1.00", "2"]]))).toMatchObject([{ kind: "modified" }]);
@@ -46,6 +52,20 @@ describe("checkValues", () => {
     const [first] = sent({ Stock: "20" });
     const later = { field: "Quantity", value: "4", previous: "", group: 1, delivered: true };
     expect(checkValues([{ ...first!, field: "Stock" }, ...sent({ Name: "Wrench" }), later], added, [])[0]).toMatchObject({ result: "replaced", seen: "16" });
+  });
+  it("acepta lo que muestra la ficha a la que llevó el envío, no lo que se ve en una pantalla ya conocida o en su dirección", () => {
+    const at = (url: string): Screen => ({ ...screen, url });
+    const step = (from: string, to: string) => ({ step: { do: "click", target: { name: "Save" } }, status: "done", detail: "", sent: [], appeared: [], before: at(from), after: at(to) }) as StepResult;
+    const by = step("http://x/issues/new", "http://x/issues/5");
+    const notes = sent({ Notes: "Heavy duty" }).map((s) => ({ ...s, by }));
+    const page = (path: string) => [{ ...view([]), key: path.split("?")[0]!, url: `http://x${path}`, text: ["Notes: Heavy duty"] }];
+    expect(checkValues(notes, [], page("/issues/5"), [by])[0]?.result).toBe("found");
+    expect(checkValues(notes, [], page("/issues/5"), [step("http://x/", "http://x/issues/5"), by])[0]?.result).toBe("not-shown");
+    expect(checkValues(notes, [], page("/issues/5?notes=Heavy+duty"), [by])[0]?.result).toBe("not-shown");
+    expect(checkValues(notes, [], page("/issues"), [by])[0]?.result).toBe("not-shown");
+  });
+  it("escribir el nombre de lo que se borra es una confirmación", () => {
+    expect(checkValues(sent({ Confirm: "Tape" }), diffViews(view([hammer, tape]), view([hammer])), [])[0]?.result).toBe("found");
   });
   it("acepta un valor que ya era el mismo", () => {
     expect(checkValues([{ field: "Name", value: "Hammer", previous: "Hammer", group: 0, delivered: true }], [], [view([hammer])])[0]?.result).toBe("found");

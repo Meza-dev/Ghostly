@@ -10,8 +10,8 @@ import type { StepOutcome } from "../run.js";
 import { Actor, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
 import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
-import { buildRecipe, toCoreStep, type Recipe } from "./recipe.js";
-import { describeScreen, findControl, type Control, type Screen } from "./screen.js";
+import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
+import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { checkExpectations, checkValues, describeChange, diffViews, readView, sameAsBefore, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
@@ -28,7 +28,7 @@ export type CoreRunResult = AssistedRunResult & {
   replay?: "complete" | "partial";
 };
 
-const DEFAULT_MAX_AI_CALLS = 12;
+const DEFAULT_MAX_AI_CALLS = 20;
 const DEFAULT_MAX_STEPS = 80;
 
 /** Un selector legible para la línea de tiempo y para exportar la prueba. El motor no lo usa. */
@@ -266,6 +266,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       lastLook = [];
       const home = before.get(changes.find((c) => c.kind === "added" || c.kind === "modified")?.view ?? "")?.url;
       if (missing.length === 0 || !home) return found;
+      const record = new Set(changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : [])).map(plain));
       const target = actor.page;
       const readOnly = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) ? route.continue() : route.abort());
       await target.goto(home, { waitUntil: "domcontentloaded" }).catch(() => undefined);
@@ -273,9 +274,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       await target.route("**/*", readOnly);
       const collect = () => {
         const seen = viewFromScreen(screen, false);
+        // El formulario de alta tiene los mismos campos, vacíos: solo se le cree al que tiene cargado este registro.
+        const loaded = (field: string) => seen.fields.some((f) => f.name !== field && f.value !== "" && record.has(plain(f.value)));
         for (const v of missing) {
           const field = seen.fields.find((f) => f.name === v.field);
-          if (field) found.set(v, field.value);
+          if (field && (shows(field.value, v.value) || loaded(v.field))) found.set(v, field.value);
           else if (viewTexts(seen).some((t) => shows(t, v.value))) found.set(v, v.value);
         }
       };
@@ -323,7 +326,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         problems.push({ text, app });
       };
       const mine = results.filter((r) => !lookSteps.has(r));
-      const values = checkValues(sentValues(mine), changes, after);
+      const values = checkValues(sentValues(mine), changes, after, mine);
+      const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
+      const proven = expected.length > 0 && expected.every((e) => e.result === "met");
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
       const already = changes.length === 0 && sameAsBefore(mine, values);
       const shown = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), changes);
@@ -337,13 +342,15 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (v.result === "found") checks.push(`BIEN: "${v.field}" quedó con "${v.value}"`);
         else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
         else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
+        // Un color o un código que el objetivo no menciona no decide si se cumplió.
+        else if (v.delivered && proven && !inGoal(goal, v.value)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió sin que el objetivo lo pida, y ninguna pantalla recorrida lo muestra`);
         else if (v.delivered) {
           checks.push(`SIN COMPROBAR: "${v.field}" = "${v.value}" se envió y la app lo aceptó, pero ninguna pantalla recorrida lo muestra`);
           problems.push({ text: `no se pudo comprobar "${v.field}" = "${v.value}": ninguna pantalla recorrida lo muestra`, app: false });
         }
         else bad(`"${v.field}" = "${v.value}" no quedó en ninguna pantalla`, true);
       }
-      for (const { result, unseen, ...e } of checkExpectations(expect, changes, after, screen, values.map((v) => v.value))) {
+      for (const { result, unseen, ...e } of expected) {
         const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);

@@ -102,6 +102,7 @@ function describeControl(c: Control): string {
   if (c.place) bits.push(`(${c.place})`);
   if (c.checked !== undefined) bits.push(c.checked ? "= marcada" : "= sin marcar");
   else if (c.value !== undefined) bits.push(`= "${c.value}"`);
+  if (c.chosen) bits.push("(elegido)");
   if (c.options) bits.push(`opciones: ${c.options.map((o) => `"${o}"`).join(", ")}`);
   if (c.format) bits.push(`formato ${c.format}`);
   if (c.disabled) bits.push("deshabilitado");

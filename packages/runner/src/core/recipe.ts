@@ -27,7 +27,7 @@ const recipeSchema = z.object({
   look: z.array(step).max(MAX_STEPS),
 }).strict();
 
-const inGoal = (goal: string, value: string): boolean => {
+export const inGoal = (goal: string, value: string): boolean => {
   const all = plain(goal).replace(/\.(?=\s|$)/g, "");
   return plain(value) === "" || ` ${all} `.includes(` ${plain(value)} `) || shows(goal, value);
 };

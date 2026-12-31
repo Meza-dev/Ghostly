@@ -21,7 +21,7 @@ export type Change =
   | { kind: "text"; view: string; from: string[]; to: string[] };
 
 /** Un valor que Ghostly escribió y la app aceptó. `delivered`: consta en el pedido que salió. */
-export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean };
+export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean; by?: StepResult };
 export type ValueCheck = SentValue & {
   /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
   result: "found" | "different" | "not-shown" | "replaced";
@@ -110,7 +110,8 @@ function fieldsOf(screen: Screen): View["fields"] {
 
 const rowText = (row: string[]) => row.filter(Boolean).join(" | ");
 const alike = (a: string[], b: string[]) => a.filter((v, i) => v && v === b[i]).length;
-const first = (row: string[]) => row.find(Boolean);
+/** Lo que nombra a una fila: su primer dato, sin contar la casilla para elegirla. */
+const first = (row: string[]) => row.find((v) => v && !/^\[[x ]\]$/.test(v));
 
 /** Todo lo que cambió entre las dos lecturas, lo haya pedido alguien o no. */
 export function diffViews(before: View, after: View): Change[] {
@@ -128,14 +129,16 @@ export function diffViews(before: View, after: View): Change[] {
       if (at >= 0) removed.splice(at, 1);
       else added.push(row);
     }
-    // Una fila que se fue y otra parecida que llegó son la misma, modificada.
-    for (const to of added) {
-      const best = removed.map((from, i) => ({ i, from, score: alike(from, to) + (first(from) === first(to) ? 100 : 0) })).sort((x, y) => y.score - x.score)[0];
-      if (best && best.score * 2 >= to.filter(Boolean).length) {
-        removed.splice(best.i, 1);
-        out.push({ kind: "modified", view, columns, from: best.from, to });
-      } else out.push({ kind: "added", view, columns, row: to });
-    }
+    // Una fila que se fue y otra parecida que llegó son la misma, modificada. Primero las que conservan el nombre.
+    const pair = (to: string[], score: (from: string[]) => number): boolean => {
+      const best = removed.map((from, i) => ({ i, from, score: score(from) })).sort((x, y) => y.score - x.score)[0];
+      if (!best || best.score * 2 < to.filter(Boolean).length) return false;
+      removed.splice(best.i, 1);
+      out.push({ kind: "modified", view, columns, from: best.from, to });
+      return true;
+    };
+    const renamed = added.filter((to) => !pair(to, (from) => (first(from) === first(to) ? 100 + alike(from, to) : 0)));
+    for (const to of renamed) if (!pair(to, (from) => alike(from, to))) out.push({ kind: "added", view, columns, row: to });
     for (const row of removed) out.push({ kind: "removed", view, columns, row });
   }
   for (const f of after.fields) {
@@ -150,7 +153,7 @@ export function diffViews(before: View, after: View): Change[] {
 
 const labelled = (columns: string[], row: string[]) => row.map((v, i) => (v ? (columns[i] ? `${columns[i]}: ${v}` : v) : "")).filter(Boolean).join(" | ");
 export function describeChange(c: Change): string {
-  if (c.kind === "modified") return `[${c.view}] Se modificó "${c.from.find(Boolean) ?? ""}": ${c.to.map((v, i) => (v === c.from[i] ? "" : `${c.columns[i] || `dato ${i + 1}`}: "${c.from[i] ?? ""}" → "${v}"`)).filter(Boolean).join("; ")}`;
+  if (c.kind === "modified") return `[${c.view}] Se modificó "${first(c.from) ?? ""}": ${c.to.map((v, i) => (v === c.from[i] ? "" : `${c.columns[i] || `dato ${i + 1}`}: "${c.from[i] ?? ""}" → "${v}"`)).filter(Boolean).join("; ")}`;
   if (c.kind === "field") return `[${c.view}] Cambió el campo "${c.name}": "${c.from}" → "${c.to}"`;
   if (c.kind === "text") return `[${c.view}] Texto: ${[...c.from.map((t) => `ya no dice "${t}"`), ...c.to.map((t) => `ahora dice "${t}"`)].join("; ")}`;
   return `[${c.view}] Se ${c.kind === "added" ? "agregó" : "quitó"}: ${labelled(c.columns, c.row)}`;
@@ -218,7 +221,7 @@ export function sentValues(results: StepResult[]): SentValue[] {
     if (accepted.length > 0) {
       const bodies = accepted.map((s) => s.body ?? "").flatMap((b) => [b, decode(b)]).map(plain).join(" ");
       // Una lista envía el código de la opción, no su texto.
-      for (const o of open) if (o.value.trim() !== "") out.push({ ...o, delivered: o.option || bodies.includes(plain(o.value)) });
+      for (const o of open) if (o.value.trim() !== "") out.push({ ...o, by: r, delivered: o.option || bodies.includes(plain(o.value)) });
       open = [];
       group += 1;
     } else if (r.before.url !== r.after.url) open = [];
@@ -238,8 +241,21 @@ const columnFor = (columns: string[], field: string): number => {
 export const sameAsBefore = (results: StepResult[], sent: SentValue[]): boolean =>
   sent.length > 0 && results.every((r) => r.status === "done") && sent.every((s) => plain(s.value) === plain(s.previous));
 
+/**
+ * Las pantallas a las que se llegó recién después de un envío, como la ficha de lo que se creó. No hay un "antes"
+ * con qué compararlas, pero se volvieron a leer recargadas: lo que muestran está guardado
+ * (salvo que solo repitan lo que viene en su dirección).
+ */
+function reachedAfter(by: StepResult | undefined, results: StepResult[], after: View[]): View[] {
+  const at = by ? results.indexOf(by) : -1;
+  if (!by || at < 0) return [];
+  const seen = new Set([...results.slice(0, at).flatMap((r) => [viewKey(r.before.url), viewKey(r.after.url)]), viewKey(by.before.url)]);
+  const later = new Set(results.slice(at).map((r) => viewKey(r.after.url)).filter((k) => !seen.has(k)));
+  return after.filter((v) => later.has(v.key));
+}
+
 /** Cada valor enviado tiene que verse en los datos que cambiaron. */
-export function checkValues(sent: SentValue[], changes: Change[], after: View[]): ValueCheck[] {
+export function checkValues(sent: SentValue[], changes: Change[], after: View[], results: StepResult[] = []): ValueCheck[] {
   const rows = changes.flatMap((c) => (c.kind === "added" ? [{ columns: c.columns, cells: c.row }] : c.kind === "modified" ? [{ columns: c.columns, cells: c.to }] : []));
   const fields = changes.flatMap((c) => (c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
   return sent.map((s): ValueCheck => {
@@ -250,6 +266,10 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[])
     if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
     const same = plain(s.value) === plain(s.previous);
     if (same && after.some((v) => viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };
+    // Un número suelto puede ser cualquier cosa; una frase que apareció con el registro nuevo, no.
+    if (/\p{L}{3}/u.test(s.value) && reachedAfter(s.by, results, after).some((v) => !shows(decode(v.url), s.value) && viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };
+    // Escribir el nombre de lo que se borra es una confirmación, no un dato que quede guardado.
+    if (changes.some((c) => c.kind === "removed" && shows(rowText(c.row), s.value))) return { ...s, result: "found" };
     const at = home ? columnFor(home.columns, s.field) : -1;
     const seen = home && at >= 0 ? { seen: home.cells[at] ?? "" } : {};
     if (sent.some((o) => o.group > s.group)) return { ...s, result: "replaced", ...seen };

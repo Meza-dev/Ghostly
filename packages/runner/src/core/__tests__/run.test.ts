@@ -6,7 +6,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -34,7 +34,7 @@ beforeAll(async () => {
         return go("/people?ok=1");
       }
       if (mode.startsWith("city")) return page(`<table><tr><th>Name</th><th>City</th></tr><tr><td>Ana</td><td>${city}</td></tr></table><form method="post"><label>Name <input name="name" value="Ana"></label><label>City <input name="city" value="${city}"></label><button>Save</button></form>`);
-      return page(`${req.url?.includes("ok=1") ? "<p>Saved!</p>" : ""}<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`);
+      return page(`${req.url?.includes("ok=1") ? "<p>Saved!</p>" : ""}<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Name <input name="name"></label>${mode === "color" ? `<label>Color <input name="color"></label>` : ""}<button>Add</button></form>`);
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -67,6 +67,13 @@ async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe
 }
 
 describe("runCoreFlow", { timeout: 30_000 }, () => {
+  it("un valor que el objetivo no nombra y no se ve no impide aprobar; uno que sí nombra, lo impide", async () => {
+    const withColor = { ...add, steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "fill", on: 2, value: "red" }, { do: "click", on: 3 }] };
+    mode = "color";
+    expect((await run({ planner: [login, withColor], judge: [ok] })).result.verdict).toBe("success");
+    people = ["Ana"];
+    expect((await run({ planner: [login, withColor, { steps: [], more: false }], judge: [ok] }, "add Zoe with color red")).result.verdict).toBe("inconclusive");
+  });
   it("aprueba cuando los datos y la revisión final coinciden", async () => {
     const { result, roles, prompts } = await run({ planner: [login, add], judge: [ok] });
     expect(result).toMatchObject({ ok: true, verdict: "success", stopReason: "reviewed" });
