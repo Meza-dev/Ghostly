@@ -1,7 +1,7 @@
 // Runs one task like the web app does (first look, first plan, assisted run) and prints one JSON line.
 import { captureRecon, runAssistedFlow, safeParseRunInput } from "../../packages/runner/dist/index.js";
 import { loadConfig } from "../../apps/api/src/config.js";
-import { createHealer, createJudge, createStrategist } from "../../apps/api/src/services/assist-orchestrator.js";
+import { createAsk, createHealer, createJudge, createStrategist } from "../../apps/api/src/services/assist-orchestrator.js";
 import { exam, expectedData, sameData } from "./exam.js";
 
 const task = exam.find((t) => t.id === process.argv[2]);
@@ -36,7 +36,17 @@ const events: unknown[] = [];
 const start = Date.now();
 let run: any;
 let error: string | undefined;
-try {
+// EVAL_CORE=v3 measures the new core. EVAL_RUNNER can point to a separate build, so both can be measured at the same time.
+if (process.env.EVAL_CORE === "v3") try {
+  const { runCoreFlow } = await import(process.env.EVAL_RUNNER ?? "../../packages/runner/dist/index.js");
+  const parsed = safeParseRunInput({ baseUrl: app.base, steps: [{ action: "goto", url: "/" }], headless: true });
+  run = await runCoreFlow({ ...parsed.data, assist: { v2: true, goal, victory: { textIncludes: [task.successText] }, maxLoopMs: 300_000 } }, {
+    ask: createAsk(options),
+    log: (type: string, details?: unknown) => { trace(type + " " + JSON.stringify(details).slice(0, 900)); events.push({ at: Date.now() - start, type, details }); },
+  });
+} catch (e) {
+  error = e instanceof Error ? e.stack : String(e);
+} else try {
   const snapshot = await captureRecon(app.base, { headless: true, observerMaxNodes: v2.observerMaxNodes });
   trace("first look ready");
   const plan = await strategist({ goal, baseUrl: app.base, snapshot, history: [], maxSteps: v2.chunkSize });

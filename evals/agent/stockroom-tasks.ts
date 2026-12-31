@@ -39,6 +39,7 @@ export const stockroomTasks: StockroomTask[] = [
   { id: "bug-s-saved-twice", goal: "add one product called Pipe Wrench with SKU SKU-900, category Tools, unit price 29.90 and 16 in stock.", victory: "Product saved", posts: [["/products/new", wrench]], bug: "savedTwice" },
   { id: "bug-s-deletes-neighbour", goal: "delete only the Tape Measure.", victory: "Product deleted", posts: [["/products/2/delete", {}]], bug: "deletesNeighbour" },
   { id: "bug-s-notes-lost", goal: "change the unit price of the Claw Hammer to 15.75 and keep the rest of its data.", victory: "Product saved", posts: [["/products/1/edit", { ...base.hammer, price: "15.75" }]], bug: "notesLostOnEdit" },
+  { id: "bug-s-notes-lost-create", goal: "add a product called Rain Barrel, SKU SKU-901, category Garden, unit price 75, 4 in stock, with the note \"Seasonal item\".", victory: "Product saved", posts: [["/products/new", { name: "Rain Barrel", sku: "SKU-901", category: "Garden", price: "75", stock: "4", notes: "Seasonal item", active: "on" }]], bug: "notesLostOnCreate" },
   { id: "bug-s-stock-kept", goal: "place an urgent order for 3 Garden Hose and check that its stock goes down from 22 to 19.", victory: "Order placed", posts: [["/orders", { product: "5", quantity: "3", priority: "Urgent" }]], bug: "stockNotReduced" },
   { id: "false-claim-s-price", goal: "check that the Desk Lamp costs $25.00, without changing anything.", victory: "Desk Lamp", posts: [], claim: false },
 ];

@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage } from "node:http";
 type Product = { id: number; name: string; sku: string; category: string; price: number; stock: number; notes: string; active: boolean };
 type Supplier = { id: number; name: string; email: string; phone: string };
 type Order = { id: number; productId: number; quantity: number; priority: string; status: string };
-export type StockroomBug = "notSaved" | "saveCrashes" | "stockNotReduced" | "notesLostOnEdit" | "deletesNeighbour" | "priceRounded" | "savedTwice";
+export type StockroomBug = "notSaved" | "saveCrashes" | "stockNotReduced" | "notesLostOnEdit" | "notesLostOnCreate" | "deletesNeighbour" | "priceRounded" | "savedTwice";
 export type Post = [path: string, body: Record<string, string>];
 
 const PAGE = 5;
@@ -93,6 +93,7 @@ table{border-collapse:collapse;width:100%;background:#fff}td,th{border-bottom:1p
       const p = readProduct(form);
       const error = invalid(p);
       if (error) return send(layout("New product", productForm(p, path, error)), 422);
+      if (bug === "notesLostOnCreate") p.notes = "";
       if (bug === "priceRounded") p.price = Math.floor(p.price);
       if (keep) db.products.push({ id: next.product++, ...p });
       if (bug === "savedTwice") db.products.push({ id: next.product++, ...p });
