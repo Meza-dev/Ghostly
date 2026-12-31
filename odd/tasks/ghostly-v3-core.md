@@ -110,7 +110,7 @@ Las metas de consultas son un supuesto y se revisan con datos. No se promete aci
 - [x] T5 (S3, S5) Formato del plan, validación e instrucciones para la IA. Ruta: directa. Commit `42a727b`.
 - [x] T6 (S1, S5, S7, S10) Unir todo: recorrido, topes, cierre y eventos. Ruta: directa. Commit `42a727b`.
 - [x] T7 (S10) Conectarlo en la API con un interruptor, apagado por defecto. Ruta: directa. Commit `4c44e69`.
-- [ ] T8 (S11) Mismo examen a los dos núcleos y corregir lo que aparezca. Ruta: directa.
+- [x] T8 (S11) Mismo examen a los dos núcleos y corregir lo que aparezca. Ruta: directa. Correcciones: commit `8452b10`.
 - [ ] T9 (S9) Repetir corridas guardadas sin volver a planear. Toca datos guardados: verificación independiente. Ruta: directa.
 - [ ] T10 (S8, S11, S12) App reservada y comparación con un modelo mejor (muestra chica). Ruta: directa.
 - [ ] T11 (S11) Con las metas cumplidas y el visto bueno del usuario: usar el nuevo y borrar el anterior. Ruta: directa.
@@ -159,3 +159,12 @@ Las 7 fallas eran del código y se corrigieron:
 Tarea nueva `bug-s-notes-lost-create`: la app pierde la nota al crear. Se aprobó mal una vez. Regla agregada: un dato enviado que ninguna pantalla muestra impide aprobar.
 
 Interruptor: `ASSIST_CORE=v3`. Sin eso se usa el motor anterior. Los planes completos ya escritos (`isFullPlan`) los sigue ejecutando el anterior.
+
+### L5. Examen completo de los dos núcleos (2026-12-31)
+68 tareas × 3 = 204 corridas, mismo modelo.
+- Primera vuelta: 147/147 posibles hechas y aprobadas, 1 aprobación falsa en 57 (`bug-s-stock-kept`) y 1 corrida cortada (`bug-edit-rejected`).
+- Causas, las dos en el código: el alta del pedido contaba también como prueba parcial del cambio de stock; y ante un rechazo repetido se insistía con los mismos datos hasta agotar el tiempo de la IA.
+- Después de corregir (`8452b10`), examen repetido entero: 147/147 posibles, 0 aprobaciones falsas en 57, 0 cortes. Mediana 4 consultas y 9,9 s; US$0,0005 y unos 7.100 tokens por corrida.
+- Núcleo anterior en la segunda app (27 tareas × 2, 50 corridas válidas): 17/34 posibles, 9 aprobaciones falsas en 16, 2 aprobadas sin hacer; 6,6 consultas, US$0,0023, mediana 214 s.
+- Metas de S11: 0 falsas y ≥95 % cumplidas. Consultas: 4 de mediana contra una meta supuesta de 3; pendiente la repetición con 1 (T9) y la app reservada (T10).
+- Los errores de tipos de `apps/web` (2) y `mcp-server` (72) en este entorno ya están en `main`.
