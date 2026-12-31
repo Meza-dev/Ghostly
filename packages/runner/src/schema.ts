@@ -127,6 +127,15 @@ export type AssistedMeta = {
   };
 };
 
+export type StepOutcome = {
+  index: number;
+  action: Step["action"];
+  ok: boolean;
+  error?: string;
+  a11y?: unknown;
+  screenshotPath?: string;
+};
+
 export type RunRecord = {
   id: string;
   status: RunStatus;
@@ -142,6 +151,6 @@ export type RunRecord = {
   project?: string;
   contextId?: string;
   assisted?: AssistedMeta;
-  steps: import("./run.js").StepOutcome[];
+  steps: StepOutcome[];
   videoPath?: string;
 };
