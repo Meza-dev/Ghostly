@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
 import { findControl, plain, type Control, type Target } from "./screen.js";
-import { shows, type Expectation } from "./verify.js";
+import { shows, type Change, type Expectation } from "./verify.js";
 
 /** Un paso guardado. Una contraseña nunca se guarda: `at` dice en qué parte del objetivo está escrita. */
 type SavedStep = { do: "click" | "check" | "uncheck"; target: Target } | { do: "fill" | "choose"; target: Target; value?: string; at?: [number, number] } | { do: "press"; key: string };
@@ -45,9 +45,14 @@ const expectFromGoal = (goal: string, e: Expectation): boolean => e.values.every
 
 const words = (t: string) => plain(t).split(" ").filter(Boolean);
 /** El control se eligió por un dato de la pantalla ("Comprar Cinta" entre varios "Comprar …") y el objetivo no lo nombra. */
-function chosenByData(goal: string, r: StepResult, control: Control): boolean {
-  const { name, kind } = control;
+function chosenByData(goal: string, r: StepResult, control: Control, touched: Set<string>): boolean {
+  const { name, kind, place } = control;
+  // Dos iguales que solo se distinguen por la sección donde están.
+  if (place && !inGoal(goal, place) && r.before.controls.some((c) => c !== control && c.kind === kind && plain(c.name) === plain(name) && c.place !== place)) return true;
   if (inGoal(goal, name)) return false;
+  if (kind === "check" && r.before.controls.filter((c) => c.kind === "check").length > 1) return true;
+  // Su nombre está en los datos que cambiaron y el objetivo no lo dice: se eligió mirando la pantalla.
+  if (words(name).some((w) => w.length > 2 && touched.has(w) && !inGoal(goal, w))) return true;
   if (kind === "radio" || words(name).some((w) => /\d/.test(w) && !inGoal(goal, w))) return true;
   if (r.before.lists.some((l) => l.rows.some((row) => row.cells.some((c) => plain(c) === plain(name))))) return true;
   const mine = words(name);
@@ -61,7 +66,7 @@ function chosenByData(goal: string, r: StepResult, control: Control): boolean {
 
 const NO_ACTION = new Set(["missing", "ambiguous", "covered", "disabled"]);
 
-function save(goal: string, r: StepResult): SavedStep | undefined {
+function save(goal: string, r: StepResult, touched: Set<string>): SavedStep | undefined {
   const s = r.step;
   if (s.do === "press") return s;
   if (s.do === "open" || !r.control) return undefined;
@@ -79,7 +84,7 @@ function save(goal: string, r: StepResult): SavedStep | undefined {
     target = { kind: r.control.kind, name: r.control.name, row: cell };
     if (!lands(target)) return undefined;
   } else {
-    if (!("value" in s) && chosenByData(goal, r, r.control)) return undefined;
+    if (!("value" in s) && chosenByData(goal, r, r.control, touched)) return undefined;
     if (/\d/.test(target.testId ?? "")) {
       const { testId: _, ...rest } = target;
       target = rest;
@@ -93,12 +98,14 @@ function save(goal: string, r: StepResult): SavedStep | undefined {
 }
 
 /** Arma la receta de una corrida aprobada, o nada si no se puede repetir con seguridad. */
-export function buildRecipe(goal: string, results: StepResult[], expect: Expectation[], look: StepResult[]): Recipe | undefined {
+export function buildRecipe(goal: string, results: StepResult[], expect: Expectation[], look: StepResult[], changes: Change[] = []): Recipe | undefined {
+  const data = changes.flatMap((c) => (c.kind === "modified" ? [...c.from, ...c.to] : c.kind === "text" ? c.to : c.kind === "field" ? [c.to] : c.row));
+  const touched = new Set([...data, ...expect.flatMap((e) => e.values)].flatMap(words));
   const pack = (list: StepResult[]): SavedStep[] | undefined => {
     const out: SavedStep[] = [];
     for (const r of list) {
       if (NO_ACTION.has(r.status) && r.sent.length === 0) continue;
-      const saved = r.status === "done" ? save(goal, r) : undefined;
+      const saved = r.status === "done" ? save(goal, r, touched) : undefined;
       if (!saved || !fromGoal(goal, saved)) return undefined;
       out.push(saved);
     }

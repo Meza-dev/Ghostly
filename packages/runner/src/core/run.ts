@@ -413,7 +413,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       verdict = final ? byAi[final.verdict] : "inconclusive";
       // Aprobar exige que el código y la IA coincidan.
       if (verdict === "success" && facts.problems.length > 0) verdict = facts.problems.some((p) => p.app) ? "fail-app-bug" : "inconclusive";
-      if (verdict === "success") recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook);
+      if (verdict === "success") recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook, facts.changes);
       break;
     }
   } catch (error) {

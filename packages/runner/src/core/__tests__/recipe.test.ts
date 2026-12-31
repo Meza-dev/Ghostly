@@ -46,6 +46,20 @@ describe("recetas", () => {
     expect(pick("Delete", ["Delete"], "Delete the oldest note", { target: { kind: "button", name: "Delete", nth: 0 } })).toBeUndefined();
     expect(pick("Save", ["Cancel"], "Add Zoe")).toBeDefined();
   });
+  it("no guarda un control elegido por los datos aunque su nombre no se parezca a otros", () => {
+    const pick = (chosen: Control, others: Control[], ask: string, row: string[]) => {
+      const view: Screen = { ...screen, controls: [chosen, ...others] };
+      const step: CoreStep = { do: chosen.kind === "check" ? "check" : "click", target: { kind: chosen.kind, name: chosen.name, ...(chosen.place ? { place: chosen.place } : {}) } };
+      return buildRecipe(ask, [{ ...did(step, chosen), before: view, after: view }], [], [], [{ kind: "added", view: "/", columns: [], row }]);
+    };
+    const cheapest = "Buy the cheapest product";
+    expect(pick(c(1, "link", "Tape"), [c(2, "link", "Hammer")], cheapest, ["Tape", "1"])).toBeUndefined();
+    expect(pick(c(1, "link", "Duct tape"), [c(2, "link", "Claw hammer")], cheapest, ["Duct tape", "1"])).toBeUndefined();
+    expect(pick(c(1, "check", "Tape"), [c(2, "check", "Hammer")], cheapest, ["1"])).toBeUndefined();
+    expect(pick(c(1, "button", "Buy", { place: "Tape" }), [c(2, "button", "Buy", { place: "Hammer" })], cheapest, ["1"])).toBeUndefined();
+    expect(pick(c(1, "link", "Tape"), [c(2, "link", "Hammer")], "Buy a Tape", ["Tape", "1"])).toBeDefined();
+    expect(pick(c(1, "link", "Orders"), [c(2, "link", "Products")], "Place a purchase of Tape", ["Tape", "1"])).toBeDefined();
+  });
   it("salta un paso que no llegó a hacerse, y no guarda corridas con tropiezos reales", () => {
     const missing = did({ do: "click", target: { name: "Otro" } }, undefined, "missing");
     expect(buildRecipe(goal, [missing, ...good], [], [])?.steps).toHaveLength(4);
