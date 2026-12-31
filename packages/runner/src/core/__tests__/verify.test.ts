@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
+import { redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -92,6 +92,25 @@ describe("checkExpectations", () => {
     const expected = [{ kind: "modified" as const, values: ["Hose", "19"] }];
     expect(checkExpectations(expected, order, [], screen)[0]?.result).toBe("unmet");
     expect(checkExpectations(expected, order, [], screen, ["19"])[0]?.result).toBe("partial");
+  });
+});
+
+describe("redone", () => {
+  const form = () => ({ before: { ...screen, url: "http://x/products" } }) as unknown as StepResult;
+  const [first, remove, second] = [form(), form(), form()];
+  const pipe = ["Pipe", "$29.90", "16"];
+  const add = (by: StepResult, group: number) => sent({ Name: "Pipe", Price: "29.90" }).map((s) => ({ ...s, group, by }));
+  const at = (step: number, ...rows: string[][]) => ({ at: step, url: "http://x/products?ok=1", lists: [{ rows }] });
+  const now = (...rows: string[][]) => diffViews(view([hammer]), view([hammer, ...rows]));
+  const steps = [first, remove, second];
+  it("avisa si hubo que borrar una repetida, o borrar y cargar de nuevo", () => {
+    expect(redone(add(first, 0), [at(-1, hammer), at(0, hammer, pipe, pipe), at(1, hammer, pipe)], now(pipe), steps)).toEqual(["Pipe"]);
+    expect(redone([...add(first, 0), ...add(second, 1)], [at(0, hammer, pipe), at(1, hammer)], now(pipe), steps)).toEqual(["Pipe"]);
+  });
+  it("no avisa por un alta normal, por dos altas iguales a propósito ni por reintentar una que no entró", () => {
+    expect(redone(add(first, 0), [at(0, hammer, pipe)], now(pipe), steps)).toEqual([]);
+    expect(redone([...add(first, 0), ...add(second, 1)], [at(0, hammer, pipe), at(2, hammer, pipe, pipe)], now(pipe, pipe), steps)).toEqual([]);
+    expect(redone([...add(first, 0), ...add(second, 1)], [at(0, hammer), at(2, hammer, pipe)], now(pipe), steps)).toEqual([]);
   });
 });
 

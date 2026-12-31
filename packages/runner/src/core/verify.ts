@@ -276,6 +276,41 @@ export function sentAgain(sent: SentValue[]): Array<{ first: SentValue; kept: st
   });
 }
 
+/** Las listas que se vieron durante la corrida; `at` es el paso en que se vieron. */
+export type Glimpse = { at: number; url: string; lists: Array<{ rows: string[][] }> };
+
+/**
+ * Altas que hubo que rehacer o limpiar: la app dejó más de una igual, o la que se cargó ya no estaba y se cargó otra vez.
+ * Que al final quede una sola no borra la falla. Devuelve el nombre de cada registro.
+ */
+export function redone(sent: SentValue[], seen: Glimpse[], changes: Change[], results: StepResult[]): string[] {
+  const groups = [...new Set(sent.map((s) => s.group))].map((g) => sent.filter((s) => s.group === g && !s.mark && s.delivered && s.previous === ""));
+  const out = new Set<string>();
+  for (const typed of groups) {
+    const name = typed.find((s) => /\p{L}{3}/u.test(s.value));
+    const first = name?.by ? results.indexOf(name.by) : -1;
+    const kept = changes.flatMap((c) => (c.kind === "added" && name && shows(c.row.join(" | "), name.value) ? [c] : []));
+    for (const view of new Set(kept.map((c) => c.view))) {
+      const mine = kept.filter((c) => c.view === view);
+      // Se compara por lo que la lista llega a mostrar de este registro.
+      const known = typed.filter((s) => shows(mine[0]?.row.join(" | ") ?? "", s.value));
+      const isIt = (row: string[]) => known.every((s) => shows(row.join(" | "), s.value));
+      const now = mine.filter((c) => isIt(c.row)).length;
+      const here = seen.filter((s) => viewKey(s.url) === view);
+      const most = (list: Glimpse[]) => Math.max(0, ...list.flatMap((s) => s.lists.map((l) => l.rows.filter(isIt).length)));
+      const already = most(here.filter((s) => s.at < first));
+      const later = groups.filter((g) => {
+        const by = g[0]?.by;
+        return by && results.indexOf(by) > first && viewKey(by.before.url) === viewKey(name?.by?.before.url ?? "") && known.every((s) => g.some((o) => o.field === s.field && plain(o.value) === plain(s.value)));
+      });
+      const last = Math.max(-1, ...later.map((g) => (g[0]?.by ? results.indexOf(g[0].by) : -1)));
+      const wasThere = most(here.filter((s) => s.at >= first && s.at < last)) > already;
+      if (name && (most(here.filter((s) => s.at >= first)) - already > now || (wasThere && now < 1 + later.length))) out.add(name.value);
+    }
+  }
+  return [...out];
+}
+
 const columnFor = (columns: string[], field: string): number => {
   const f = plain(field);
   return columns.findIndex((c) => plain(c) !== "" && (` ${f} `.includes(` ${plain(c)} `) || ` ${plain(c)} `.includes(` ${f} `)));

@@ -12,7 +12,7 @@ import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
-import { checkExpectations, leftItsList, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -138,11 +138,16 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
     const fresh = new Map<string, Promise<View | undefined>>();
     let changed = false;
+    /** Relecturas a mitad de camino: muestran las filas que están en otras páginas de la lista. */
+    const glimpses: Glimpse[] = [];
     const latest = () => {
       const key = viewKey(screen.url);
       const first = before.get(key);
       if (!changed || !first) return first?.view;
-      if (!fresh.has(key)) fresh.set(key, readView(ctx, first.url, input.baseUrl));
+      if (!fresh.has(key)) {
+        const at = results.length - 1;
+        fresh.set(key, readView(ctx, first.url, input.baseUrl).then((v) => (v && glimpses.push({ at, url: v.url, lists: v.lists }), v)));
+      }
       return fresh.get(key);
     };
 
@@ -394,6 +399,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const sent = sentValues(mine);
       const values = checkValues(sent, changes, after, mine);
       for (const { first, kept } of sentAgain(sent)) bad(`se envió "${first.field}" = "${first.value}", ${kept ? `la app guardó "${kept}"` : "la app no lo guardó"} y hubo que corregirlo con otro envío`, true);
+      const seen = [...results.flatMap((r, at): Glimpse[] => [{ at: at - 1, url: r.before.url, lists: r.before.lists.map((l) => ({ rows: l.rows.map((x) => x.cells) })) }, { at, url: r.after.url, lists: r.after.lists.map((l) => ({ rows: l.rows.map((x) => x.cells) })) }]), ...glimpses];
+      for (const name of redone(sent, seen, changes, results)) {
+        if (!expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v)))) bad(`"${name}" no quedó bien con un solo envío: quedó repetido o desapareció, y hubo que borrarlo o cargarlo otra vez`, true);
+      }
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
       const asked = (v: ValueCheck) => (v.mark ? plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
       for (const value of lost) {
