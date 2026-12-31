@@ -266,3 +266,12 @@ Mismos 109 planes de L10, una corrida cada uno, commit `5a0ceb0`:
 - Selector vencido: en cada plan se cambió el último clic o elección por un selector que no existe.
 - 9 corridas más por el servidor MCP y la API reales (6 normales, 2 con selector vencido, 1 sin IA): las 9 dieron lo esperado.
 - Límite: son las mismas apps con las que se desarrolló. La app reservada (T10) sigue sin medirse.
+
+### L12. Revisión independiente y medición final del MCP (2026-12-31)
+- Una segunda corrida aprobó 2 imposibles que la primera había rechazado: el código midió bien y la IA lo justificó. Ahora el código cuenta los registros repetidos y las filas que se van junto con la que se tocó (`extras`), y no se aprueba. Vale también para el asistido, que no se volvió a medir.
+- El verificador independiente encontró 6 fallas (clic sin efecto, elemento esperado ausente, texto visto en otra parte, corrida cortada por tiempo, y dos al reejecutar desde la web). Corregidas en `6172309` y confirmadas por el mismo verificador.
+- Medición final, commit `a46a7c8`, 3 corridas de los 109 planes con IA: 231 de 231 posibles aprobadas, 0 de 96 imposibles aprobadas, mediana 9 s, US$0,0003. Sin IA, una corrida: 72 de 77 y 10 de 32 imposibles aprobadas.
+- Con 0 en 96, la tasa real de aprobaciones falsas en casos como estos puede llegar a cerca del 3 % (95 % de confianza). Son las mismas apps con las que se desarrolló: falta T10.
+- Prueba de instalación en un clon nuevo (`9e29866`): armar, `ghostly up`, `ghostly mcp add cursor` y un plan por el MCP empaquetado, aprobado. `pnpm build` completo sigue fallando en `packages/client` (faltan tipos de Node); el CLI no lo necesita.
+
+Próximo paso: el usuario lo prueba en su computadora. Antes de `main`: revisión nativa en partes chicas.
