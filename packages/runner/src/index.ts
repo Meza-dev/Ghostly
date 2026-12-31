@@ -89,4 +89,5 @@ export type {
   VictoryCondition,
   VisibleDialogInfo,
 } from "./assist/types.js";
-export { runCoreFlow, type AskRole, type CoreDeps, type CoreOptions } from "./core/run.js";
+export { runCoreFlow, type AskRole, type CoreDeps, type CoreOptions, type CoreRunResult } from "./core/run.js";
+export { readRecipe, type Recipe } from "./core/recipe.js";

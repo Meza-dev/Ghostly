@@ -3,12 +3,13 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AiProviderError } from "../../assist/ai-provider-error.js";
 import { safeParseRunInput } from "../../schema.js";
-import { runCoreFlow, type AskRole } from "../run.js";
+import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" = "ok";
 let people: string[] = [];
 let saves = 0;
+let city = "Salta";
 let server: Server;
 let base = "";
 beforeAll(async () => {
@@ -22,12 +23,17 @@ beforeAll(async () => {
       if (req.method === "POST") {
         saves += 1;
         if (mode === "crash") return page("<h1>Oops</h1>", 500);
+        if (mode === "city" || mode === "city-lost") {
+          if (mode === "city") city = new URLSearchParams(body).get("city") ?? "";
+          return go("/people?ok=1");
+        }
         if (mode === "refuse") return page(`<p>Invalid</p><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`, 422);
         const name = new URLSearchParams(body).get("name") ?? "";
         if (mode !== "not-saved") people.push(name);
         if (mode === "twice") people.push(name);
         return go("/people?ok=1");
       }
+      if (mode.startsWith("city")) return page(`<form method="post"><label>City <input name="city" value="${city}"></label><button>Save</button></form>`);
       return page(`${req.url?.includes("ok=1") ? "<p>Saved!</p>" : ""}<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`);
     });
   });
@@ -45,7 +51,7 @@ const login = { steps: [{ do: "fill", on: 1, value: "admin" }, { do: "fill", on:
 const add = { steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "click", on: 2 }], more: false, expect: [{ kind: "added", values: ["Zoe"] }] };
 const ok = { verdict: "ok", summary: "Se agregó a Zoe.", reason: "Fila nueva." };
 
-async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe") {
+async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe", opts: CoreOptions = {}) {
   const prompts: string[] = [];
   const ask = async (role: AskRole, _system: string, user: string) => {
     prompts.push(`${role}\n${user}`);
@@ -56,7 +62,7 @@ async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe
   };
   const input = safeParseRunInput({ baseUrl: `${base}/`, steps: [{ action: "goto", url: "/" }] });
   if (!input.success) throw input.error;
-  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal } }, { ask });
+  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal } }, { ask }, opts);
   return { result, prompts, roles: prompts.map((p) => p.split("\n")[0]) };
 }
 
@@ -119,6 +125,46 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect(roles).toEqual(["planner", "planner", "judge", "planner", "judge"]);
     const again = await run({ planner: [login, { steps: [], more: false }], judge: [missing] });
     expect(again.result.verdict).toBe("fail-agent-lost");
+  });
+
+  const full = 'Enter with "admin" and "s3cr3t!". Then add Zoe.';
+  const saved = async () => (await run({ planner: [login, add], judge: [ok] }, full)).result.recipe;
+  it("repite una corrida aprobada con una sola consulta", async () => {
+    const recipe = await saved();
+    expect(JSON.stringify(recipe)).not.toContain("s3cr3t!");
+    people = ["Ana", "Luis"];
+    const { result, roles } = await run({ judge: [ok] }, full, { recipe });
+    expect(result).toMatchObject({ ok: true, replay: "complete" });
+    expect(result.recipe).toEqual(recipe);
+    expect(JSON.stringify(result.events)).not.toContain("s3cr3t!");
+    expect(roles).toEqual(["judge"]);
+    expect(people).toEqual(["Ana", "Luis", "Zoe"]);
+  });
+  it("al repetir detecta que la app dejó de guardar", async () => {
+    const recipe = await saved();
+    mode = "not-saved";
+    const { result } = await run({ judge: [ok] }, full, { recipe });
+    expect(result).toMatchObject({ ok: false, verdict: "fail-app-bug", replay: "complete" });
+  });
+  it("si la pantalla cambió, planea desde el paso que falló", async () => {
+    const recipe = await saved();
+    people = ["Ana", "Luis"];
+    recipe!.steps[4] = { do: "click", target: { name: "Botón viejo" } };
+    const { result, roles, prompts } = await run({ planner: [{ ...add, steps: [{ do: "click", on: 2 }] }], judge: [ok] }, full, { recipe });
+    expect(prompts[0]).toContain("Botón viejo");
+    expect(roles).toEqual(["planner", "judge"]);
+    expect(result).toMatchObject({ ok: true, replay: "partial" });
+    expect(people).toEqual(["Ana", "Luis", "Zoe"]);
+  });
+
+  it("volver a guardar lo que ya estaba no es una falla de la app; perder un cambio, sí", async () => {
+    const setCity = { steps: [{ do: "fill", on: 1, value: "Salta" }, { do: "click", on: 2 }], more: false, expect: [{ kind: "modified", values: ["Salta"] }] };
+    mode = "city";
+    city = "Salta";
+    expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("success");
+    mode = "city-lost";
+    city = "Tigre";
+    expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("fail-app-bug");
   });
 
   it("una caída de la IA es un problema de entorno, no de la app", async () => {
