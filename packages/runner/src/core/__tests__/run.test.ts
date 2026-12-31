@@ -6,7 +6,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" = "ok";
 let people: string[] = [];
 let saves = 0;
 let server: Server;
@@ -22,6 +22,7 @@ beforeAll(async () => {
       if (req.method === "POST") {
         saves += 1;
         if (mode === "crash") return page("<h1>Oops</h1>", 500);
+        if (mode === "refuse") return page(`<p>Invalid</p><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`, 422);
         const name = new URLSearchParams(body).get("name") ?? "";
         if (mode !== "not-saved") people.push(name);
         if (mode === "twice") people.push(name);
@@ -100,6 +101,15 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const { result, roles } = await run({ planner: [login, stuck], judge: [{ verdict: "agent-failed", summary: "No se pudo.", reason: "" }] });
     expect(result).toMatchObject({ ok: false, verdict: "fail-agent-lost" });
     expect(roles.length).toBeLessThanOrEqual(5);
+  });
+
+  it("deja de insistir cuando la app rechaza dos veces los mismos datos", async () => {
+    mode = "refuse";
+    const { result, roles, prompts } = await run({ planner: [login, add], judge: [{ verdict: "app-failed", summary: "La app rechaza datos válidos.", reason: "" }] });
+    expect(result.verdict).toBe("fail-app-bug");
+    expect(saves).toBe(2);
+    expect(roles).toEqual(["planner", "planner", "planner", "judge"]);
+    expect(prompts.at(-1)).toContain("rechazó dos veces el mismo envío");
   });
 
   it("completa lo que falta una sola vez", async () => {

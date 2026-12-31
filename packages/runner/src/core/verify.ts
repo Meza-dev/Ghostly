@@ -31,7 +31,7 @@ export type ValueCheck = SentValue & {
 /** Lo que la IA dijo, antes de actuar, que se tendría que ver al final. */
 export type Expectation = { kind: "added" | "removed" | "modified" | "present" | "absent"; values: string[] };
 /** `partial`: el cambio está, pero la app no muestra alguno de los valores con esas palabras. */
-export type ExpectationCheck = Expectation & { result: "met" | "partial" | "unmet"; unseen: string[] };
+export type ExpectationCheck = Expectation & { result: "met" | "partial" | "unmet"; unseen: string[]; by?: Change };
 
 export function viewKey(url: string): string {
   const u = new URL(url);
@@ -253,7 +253,20 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[])
 }
 
 /** Lo esperado contra lo que hay. */
-export function checkExpectation(e: Expectation, changes: Change[], after: View[], screen: Screen): ExpectationCheck {
+export function checkExpectations(expected: Expectation[], changes: Change[], after: View[], screen: Screen, sent: string[] = []): ExpectationCheck[] {
+  const first = expected.map((e) => checkExpectation(e, changes, after, screen));
+  // Un cambio que ya prueba entero otra cosa no sirve además como prueba a medias.
+  const taken = new Set(first.flatMap((c) => (c.result === "met" && c.by ? [c.by] : [])));
+  return first.map((c, i) => {
+    if (c.result !== "partial") return c;
+    const again = checkExpectation(expected[i] as Expectation, changes.filter((x) => !taken.has(x)), after, screen);
+    // Una frase se puede decir con otras palabras; un número no. Lo que se envió ya lo controla checkValues.
+    const lost = again.unseen.some((v) => /\d/.test(v) && !sent.includes(v));
+    return again.result === "partial" && lost ? { ...again, result: "unmet" } : again;
+  });
+}
+
+function checkExpectation(e: Expectation, changes: Change[], after: View[], screen: Screen): ExpectationCheck {
   if (e.kind === "present" || e.kind === "absent") {
     const texts = [
       ...after.flatMap((v) => [...v.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r))), ...v.text, v.fields.map((f) => `${f.name}: ${f.value}`).join(" | ")]),
@@ -262,12 +275,15 @@ export function checkExpectation(e: Expectation, changes: Change[], after: View[
     const seen = texts.some((t) => e.values.every((v) => shows(t, v)));
     return { ...e, result: seen === (e.kind === "present") ? "met" : "unmet", unseen: [] };
   }
-  const texts = changes.flatMap((c) => {
+  const textsOf = (c: Change): string[] => {
     if (c.kind === "text") return e.kind === "removed" ? c.from : c.to;
     if (c.kind === "field") return e.kind === "modified" ? [`${c.name}: ${c.to}`] : [];
     if (c.kind === "modified") return e.kind === "modified" ? [labelled(c.columns, c.to)] : [];
     return c.kind === e.kind || (e.kind === "modified" && c.kind === "added") ? [labelled(c.columns, c.row)] : [];
-  });
-  const best = texts.map((t) => e.values.filter((v) => !shows(t, v))).sort((a, b) => a.length - b.length)[0] ?? e.values;
-  return { ...e, result: best.length === 0 ? "met" : best.length < e.values.length ? "partial" : "unmet", unseen: best };
+  };
+  const best = changes
+    .flatMap((by) => textsOf(by).map((t) => ({ by, unseen: e.values.filter((v) => !shows(t, v)) })))
+    .sort((a, b) => a.unseen.length - b.unseen.length)[0];
+  if (!best) return { ...e, result: "unmet", unseen: e.values };
+  return { ...e, result: best.unseen.length === 0 ? "met" : best.unseen.length < e.values.length ? "partial" : "unmet", ...best };
 }

@@ -11,7 +11,7 @@ import { Actor, nextPageControl, screenKey, type CoreStep, type StepResult } fro
 import { sameSite } from "./network.js";
 import { buildPlannerPrompt, buildReviewerPrompt, describeStep, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { describeScreen, findControl, type Control, type Screen } from "./screen.js";
-import { checkExpectation, checkValues, describeChange, diffViews, readView, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, checkValues, describeChange, diffViews, readView, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -116,6 +116,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     let expect: Expectation[] = [];
     let blocked = "";
     const asked = new Set<string>();
+    const refused = new Set<string>();
 
     /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
     const fresh = new Map<string, Promise<View | undefined>>();
@@ -199,6 +200,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           }
         }
         if (trouble?.status === "app-error") throw new Stopped("app-error");
+        if (trouble?.status === "rejected") {
+          // Mismos datos, mismo rechazo: volver a probar no aporta nada nuevo.
+          const attempt = JSON.stringify([trouble.step, trouble.before.controls.map((c) => [c.name, c.value])]);
+          if (refused.has(attempt)) return `La app rechazó dos veces el mismo envío: ${trouble.detail}.`;
+          refused.add(attempt);
+        }
         if (trouble) {
           why = `El paso "${describeStep(trouble.step, trouble.control?.secret)}" no funcionó: ${trouble.detail}.${trouble.appeared.length > 0 ? ` La pantalla mostró: ${trouble.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
           continue;
@@ -275,8 +282,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         else bad(`"${v.field}" = "${v.value}" no quedó en ninguna pantalla`, true);
       }
-      for (const e of expect) {
-        const { result, unseen } = checkExpectation(e, changes, after, screen);
+      for (const { result, unseen, ...e } of checkExpectations(expect, changes, after, screen, values.map((v) => v.value))) {
         const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);

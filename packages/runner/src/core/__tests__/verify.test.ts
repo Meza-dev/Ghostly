@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Screen } from "../screen.js";
-import { checkExpectation, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
+import { checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -52,9 +52,20 @@ describe("checkValues", () => {
   });
 });
 
-describe("checkExpectation", () => {
+describe("checkExpectations", () => {
   const after = view([hammer]);
   const changes = diffViews(view([hammer, tape]), after);
   it.each([["removed", ["Tape"], true], ["removed", ["Hammer"], false], ["added", ["Tape"], false], ["present", ["Hammer", "40"], true], ["present", ["Hammer", "120"], false], ["absent", ["Tape"], true], ["removed", ["Tape", "agotado"], "partial"]] as const)(
-    "%s %j → %s", (kind, values, ok) => expect(checkExpectation({ kind, values: [...values] }, changes, [after], screen).result).toBe(ok === true ? "met" : ok || "unmet"));
+    "%s %j → %s", (kind, values, ok) => expect(checkExpectations([{ kind, values: [...values] }], changes, [after], screen)[0]?.result).toBe(ok === true ? "met" : ok || "unmet"));
+
+  const order = diffViews(view([hammer]), view([hammer, ["Hose", "3", "Urgent"]]));
+  it("un alta no prueba además un cambio que nadie vio", () => {
+    const both = checkExpectations([{ kind: "added", values: ["Hose", "3"] }, { kind: "modified", values: ["Hose", "agotado"] }], order, [], screen);
+    expect(both.map((c) => c.result)).toEqual(["met", "unmet"]);
+  });
+  it("un número esperado que no se ve no se da por bueno, salvo que se haya enviado", () => {
+    const expected = [{ kind: "modified" as const, values: ["Hose", "19"] }];
+    expect(checkExpectations(expected, order, [], screen)[0]?.result).toBe("unmet");
+    expect(checkExpectations(expected, order, [], screen, ["19"])[0]?.result).toBe("partial");
+  });
 });
