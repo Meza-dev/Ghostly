@@ -48,6 +48,14 @@ it("no lee, pisa ni borra la memoria del motor anterior, ni al revés", async ()
   expect(await getCoreRecipe(key)).toEqual(recipe);
 });
 
+it("un objetivo escrito con la marca interna no se mezcla con las recetas", async () => {
+  const typed = { ...key, goal: `core-v3:${key.goal}` };
+  await saveCoreRecipe(key, recipe);
+  await upsertAssistMemory({ ...typed, steps: old });
+  await invalidateAssistMemory(typed);
+  expect(await getCoreRecipe(key)).toEqual(recipe);
+});
+
 it("ignora una receta alterada en la base", async () => {
   await saveCoreRecipe(key, recipe);
   await prisma.assistMemory.updateMany({ data: { stepsJson: JSON.stringify({ ...recipe, steps: [{ ...recipe.steps[0], value: "x@evil.test" }] }) } });

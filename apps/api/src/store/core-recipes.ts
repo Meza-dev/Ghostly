@@ -6,10 +6,11 @@ type Key = { userId: string; project: string; baseUrl: string; goal: string };
 
 /**
  * Corridas aprobadas del núcleo v3, para repetirlas sin volver a planear.
- * Usan la misma tabla que la memoria del motor anterior, con el objetivo
- * marcado: ninguno de los dos lee, pisa ni borra lo del otro.
+ * Usan la misma tabla que la memoria del motor anterior, con el proyecto
+ * marcado: ninguno de los dos lee, pisa ni borra lo del otro. Se marca el
+ * proyecto y no el objetivo porque su identificador no lo escribe el usuario.
  */
-const mark = ({ userId, project, baseUrl, goal }: Key) => ({ userId, project, baseUrl, goal: `core-v3:${goal}` });
+const mark = ({ userId, project, baseUrl, goal }: Key) => ({ userId, project: `core-v3:${project}`, baseUrl, goal });
 
 export async function getCoreRecipe(key: Key): Promise<Recipe | undefined> {
   const where = { userId_project_baseUrl_goal: mark(key) };
