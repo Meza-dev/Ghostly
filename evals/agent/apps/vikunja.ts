@@ -5,7 +5,7 @@ export type VikunjaBug = "doneReverts" | "addedTwice" | "commentLost" | "deletes
 
 const damage: Record<VikunjaBug, Damage> = {
   doneReverts: { when: /\/tasks\/3$/, then: (api) => api("MERGE", "/tasks/3", { done: false }) },
-  addedTwice: { when: /\/projects\/2\/tasks$/, then: (api) => api("PUT", "/projects/2/tasks", { title: "Clean the gutters" }) },
+  addedTwice: { when: /\/projects\/2\/tasks(\/bulk)?$/, then: (api) => api("PUT", "/projects/2/tasks", { title: "Clean the gutters" }) },
   commentLost: { when: /\/tasks\/1\/comments$/, then: async (api) => { for (const c of await api("GET", "/tasks/1/comments")) await api("DELETE", `/tasks/1/comments/${c.id}`); } },
   deletesNeighbour: { method: "DELETE", when: /\/tasks\/4$/, then: (api) => api("DELETE", "/tasks/3") },
   titleReverts: { when: /\/tasks\/1$/, then: (api) => api("MERGE", "/tasks/1", { title: "Paint the fence" }) },
