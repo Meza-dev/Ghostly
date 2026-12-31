@@ -102,12 +102,14 @@ export function findControl(screen: Screen, target: Target): Match {
   if (target.loose) pool = pool.filter((c) => c.row === undefined);
   if (target.known) {
     const old = [...target.known];
+    const named = pool.filter((c) => plain(c.name) === name);
     // Lo nuevo puede traer texto de más: "House, press enter to select".
     pool = pool.filter((c) => {
       if (!mentions(c, target.name)) return false;
       const at = old.indexOf(looksLike(c));
       if (at >= 0) old.splice(at, 1);
-      return at < 0;
+      // Un botón que cambió de nombre no es uno nuevo: "Close" pasa a "Close with comment" al escribir, y "Comment" sigue ahí.
+      return at < 0 && (plain(c.name) === name || (plain(c.name).startsWith(`${name} `) && !named.some((n) => n.kind === c.kind)));
     });
   }
   const exact = pool.filter((c) => c.name === target.name);

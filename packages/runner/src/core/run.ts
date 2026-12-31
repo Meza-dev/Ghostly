@@ -134,6 +134,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     const asked = new Set<string>();
     const refused = new Set<string>();
     const walked = new Set<string>();
+    /** Por pantalla, los controles que ya hicieron dar una vuelta: no se vuelven a ofrecer hasta que se guarde algo. */
+    const loops = new Map<string, Set<string>>();
 
     /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
     const fresh = new Map<string, Promise<View | undefined>>();
@@ -153,7 +155,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
     /** `spent`: controles que ya llevaron a dar una vuelta. No se le ofrecen a la IA, porque explicárselo no alcanza. */
     const plan = async (why: string, spent = new Set<string>()): Promise<Plan> => {
-      const offered = { ...screen, controls: screen.controls.filter((c) => !spent.has(plain(c.name))) };
+      const tired = loops.get(screen.url);
+      const offered = { ...screen, controls: screen.controls.filter((c) => !spent.has(plain(c.name)) && !tired?.has(plain(c.name))) };
       let note = why;
       const here = new Set(screen.lists.flatMap((l) => l.rows.map((r) => r.cells.join("|"))));
       const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
@@ -185,6 +188,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         changed = true;
         fresh.clear();
         walked.clear();
+        loops.clear();
       }
       screen = result.after;
       remember(screen);
@@ -203,7 +207,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
 
     const attemptOf = (r: StepResult) => JSON.stringify([r.step, r.before.controls.map((c) => [c.name, c.value])]);
     const explain = (r: StepResult) =>
-      `El paso "${describeStep(r.step, hidesValue(r))}" no funcionó: ${r.detail}.${r.appeared.length > 0 ? ` La pantalla mostró: ${r.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
+      `El paso "${describeStep(r.step, hidesValue(r))}" no funcionó: ${r.detail}.${r.status === "disabled" ? " Puede ser de otra parte de la pantalla, o faltar un dato. Si el cambio no tiene su propio botón, se guarda con la tecla Enter justo después de completar el campo." : ""}${r.appeared.length > 0 ? ` La pantalla mostró: ${r.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
 
     /** Repite la corrida guardada. Si un paso ya no se puede hacer, devuelve ese paso. */
     const repeat = async (saved: Recipe): Promise<StepResult | undefined> => {
@@ -251,6 +255,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
           why = `Ya hiciste ${next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ")} desde esta misma pantalla y volviste a ella sin avanzar: no lo repitas, eso solo abre otra página. Elegí un control distinto de ESTA pantalla: un botón de más acciones u opciones, un menú, editar u otra sección.`;
           spent = new Set(next.steps.flatMap((s) => ("target" in s ? [plain(s.target.name)] : [])));
+          loops.set(screen.url, new Set([...(loops.get(screen.url) ?? []), ...spent]));
           continue;
         }
         // Misma pantalla y misma respuesta: insistir no cambia nada.

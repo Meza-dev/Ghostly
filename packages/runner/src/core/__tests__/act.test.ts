@@ -107,6 +107,13 @@ describe("Actor", () => {
     const same = await open(`<a href="#old">House</a><input aria-label="Find">`);
     expect((await same.perform({ do: "click", target: { name: "House", known: alreadyThere(await same.look(), "House") } })).after.url).toContain("#old");
   });
+  it("un botón que cambia de nombre al escribir no es el que se pidió", async () => {
+    const actor = await open(`<button onclick="this.textContent='Closed'" id="c">Close</button><button onclick="this.textContent='Sent'">Comment</button><textarea aria-label="Text" oninput="c.textContent='Close with Comment'"></textarea>`);
+    const known = alreadyThere(await actor.look(), "Comment");
+    await actor.perform({ do: "fill", target: { name: "Text" }, value: "Hi" });
+    await actor.perform({ do: "click", target: { name: "Comment", known } });
+    expect((await actor.look()).controls.map((c) => c.name)).toEqual(expect.arrayContaining(["Close with Comment", "Sent"]));
+  });
   it("marca una casilla escondida detrás de su dibujo, con clic o con marcar", async () => {
     for (const step of [click("Done"), { do: "check", target: { name: "Done" } } as const]) {
       const a = await open(`<label style="display:inline-block;padding:4px"><input type="checkbox" aria-label="Done" style="position:absolute;left:-9999px"><span>☐</span></label>`);
