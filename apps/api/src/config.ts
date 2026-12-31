@@ -17,7 +17,7 @@ export type AppConfig = {
     maxGoalChars: number;
     llmTimeoutMs: number;
   };
-  /** Motor de las ejecuciones asistidas. `v3` es el núcleo determinístico (ASSIST_CORE=v3); por defecto, el actual. */
+  /** Motor de las ejecuciones asistidas. `v3` es el núcleo determinístico; con ASSIST_CORE=v2 se vuelve al anterior. */
   assistCore: "v2" | "v3";
   assistV2: {
     enabled: boolean;
@@ -86,7 +86,7 @@ export function loadConfig(): AppConfig {
       maxGoalChars: parseIntOr(process.env.ASSIST_MAX_GOAL_CHARS, 2_000),
       llmTimeoutMs: parseIntOr(process.env.ASSIST_LLM_TIMEOUT_MS, 45_000),
     },
-    assistCore: (process.env.ASSIST_CORE ?? "").trim().toLowerCase() === "v3" ? "v3" : "v2",
+    assistCore: (process.env.ASSIST_CORE ?? "").trim().toLowerCase() === "v2" ? "v2" : "v3",
     assistV2: {
       enabled: (process.env.ASSIST_V2_ENABLED ?? "true").toLowerCase() !== "false",
       chunkSize: parseIntOr(process.env.ASSIST_V2_CHUNK_SIZE, 3),

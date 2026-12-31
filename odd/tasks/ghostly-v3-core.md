@@ -158,7 +158,7 @@ Las 7 fallas eran del código y se corrigieron:
 
 Tarea nueva `bug-s-notes-lost-create`: la app pierde la nota al crear. Se aprobó mal una vez. Regla agregada: un dato enviado que ninguna pantalla muestra impide aprobar.
 
-Interruptor: `ASSIST_CORE=v3`. Sin eso se usa el motor anterior. Los planes completos ya escritos (`isFullPlan`) los sigue ejecutando el anterior.
+Interruptor: el núcleo nuevo es el predeterminado del asistido; `ASSIST_CORE=v2` vuelve al anterior. Los planes completos ya escritos (`isFullPlan`) los sigue ejecutando el anterior.
 
 ### L5. Examen completo de los dos núcleos (2026-12-31)
 68 tareas × 3 = 204 corridas, mismo modelo.
@@ -212,3 +212,10 @@ Tres exámenes completos anteriores encontraron una aprobación falsa cada uno e
 - `2889d57`: en cada pantalla se le dice a la IA qué probó desde ahí; se le avisa antes de cortar una vuelta.
 
 Falta: revisión nativa y el visto bueno del usuario para encenderlo (T11).
+
+### L9. Encendido (2026-12-31)
+> dale, activalo y agregá el reintento
+
+- El asistido usa el núcleo nuevo si no se configura nada; `ASSIST_CORE=v2` vuelve al anterior. El núcleo anterior no se borró: lo siguen usando el MCP y el modo avanzado.
+- El reintento ya existía, pero esperaba 45 s por intento. Sobre 2.715 respuestas medidas, el 99,8 % llegó antes de 20 s. Ahora se pregunta de nuevo a los 20 s, dos veces, y el último intento espera el tiempo completo. Si el modelo es lento, se usa siempre la espera completa.
+- Revisión nativa: no arrancó, el cambio supera el tamaño que admite (`lens_context_budget_exceeded`). Hay que partirlo en partes antes de llevarlo a `main`.

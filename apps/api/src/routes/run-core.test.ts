@@ -71,14 +71,14 @@ async function start(assist: Record<string, unknown> = {}) {
   await vi.waitFor(() => expect(mocks.finalizeRun).toHaveBeenCalled());
 }
 
-it("sin configurar nada sigue usando el motor actual", async () => {
+it("con ASSIST_CORE=v2 vuelve al motor anterior", async () => {
   mocks.config.assistCore = "v2";
   await start();
   expect(mocks.runAssistedFlow).toHaveBeenCalledOnce();
   expect(mocks.runCoreFlow).not.toHaveBeenCalled();
 });
 
-it("con ASSIST_CORE=v3 usa el núcleo nuevo y no toca la memoria guardada", async () => {
+it("usa el núcleo nuevo y no toca la memoria guardada", async () => {
   mocks.config.assistCore = "v3";
   await start();
   expect(mocks.runCoreFlow.mock.calls[0]?.[0]).toMatchObject({ assist: { goal: "agregar un cliente" } });

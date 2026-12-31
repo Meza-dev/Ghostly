@@ -480,7 +480,7 @@ function toAiProviderError(error: LlmError, lang: Lang): AiProviderError {
 }
 
 /**
- * Llama a la IA con un reintento si no responde. Una respuesta que llega pero no
+ * Llama a la IA y reintenta si no responde; `waits` es cuánto se espera en cada intento. Una respuesta que llega pero no
  * es JSON se devuelve vacía: ahí la IA sí contestó y cada rol ya sabe seguir.
  */
 async function callLlmJson(
@@ -489,6 +489,7 @@ async function callLlmJson(
   opts: OrchestratorOptions,
   label: string,
   image?: { base64: string; mimeType: string },
+  waits: number[] = [opts.llmTimeoutMs, opts.llmTimeoutMs],
 ): Promise<Record<string, unknown>> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -497,12 +498,12 @@ async function callLlmJson(
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-        { timeoutMs: opts.llmTimeoutMs, label, ...(image ? { image } : {}) },
+        { timeoutMs: waits[attempt - 1] ?? opts.llmTimeoutMs, label, ...(image ? { image } : {}) },
       );
     } catch (error) {
       debugLog(label, { stage: "error", attempt, message: error instanceof Error ? error.message : String(error) });
       if (!(error instanceof LlmError)) return {};
-      if (attempt === 2) throw toAiProviderError(error, opts.lang);
+      if (attempt >= waits.length) throw toAiProviderError(error, opts.lang);
       await new Promise((resolve) => setTimeout(resolve, PROVIDER_RETRY_DELAY_MS));
     }
   }
@@ -783,8 +784,19 @@ export function createJudge(opts: OrchestratorOptions): JudgeFn {
   };
 }
 
+/** El 99,8 % de las respuestas medidas llega antes: pasado esto conviene volver a preguntar en vez de seguir esperando. */
+const QUICK_WAIT_MS = 20_000;
+
 /** Puerta a la IA para el núcleo v3: el runner arma los textos y valida la respuesta. */
 export function createAsk(opts: OrchestratorOptions) {
-  return (role: "planner" | "judge", system: string, user: string): Promise<Record<string, unknown>> =>
-    callLlmJson(system + languageDirective(opts.lang), user, opts, role);
+  let slow = false;
+  return async (role: "planner" | "judge", system: string, user: string): Promise<Record<string, unknown>> => {
+    const full = opts.llmTimeoutMs;
+    const waits = slow || full <= QUICK_WAIT_MS ? [full, full] : [QUICK_WAIT_MS, QUICK_WAIT_MS, full];
+    const started = Date.now();
+    const answer = await callLlmJson(system + languageDirective(opts.lang), user, opts, role, undefined, waits);
+    // Solo respondió con la espera larga: es un modelo lento, no una demora suelta.
+    if (Date.now() - started > 2 * QUICK_WAIT_MS) slow = true;
+    return answer;
+  };
 }

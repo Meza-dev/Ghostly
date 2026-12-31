@@ -3,7 +3,7 @@ import { AiProviderError, redactOrTruncateText } from "@ghostly-io/runner";
 import { msg } from "../i18n/pick.js";
 import { completeJson } from "../llm/client.js";
 import { LlmError } from "../llm/errors.js";
-import { createHealer, createJudge, createStrategist } from "./assist-orchestrator.js";
+import { createAsk, createHealer, createJudge, createStrategist } from "./assist-orchestrator.js";
 
 vi.mock("../llm/client.js", () => ({ completeJson: vi.fn() }));
 const complete = vi.mocked(completeJson);
@@ -46,6 +46,21 @@ describe("falla del proveedor de IA", () => {
     complete.mockResolvedValueOnce({ steps: [{ action: "click", selector: 'button:has-text("Guardar")' }], hasMore: false });
     const result = await settle(strategist());
     expect(result).toMatchObject({ status: "fulfilled", value: { steps: [{ step: { action: "click" } }] } });
+  });
+
+  it("el núcleo nuevo vuelve a preguntar pronto, y deja la espera completa para el final", async () => {
+    const waits = () => complete.mock.calls.map((c) => c[1]?.timeoutMs);
+    const late = (_m: unknown, o: { timeoutMs: number }) => new Promise<never>((_ok, no) => setTimeout(() => no(new LlmError("Timeout", 504, "http")), o.timeoutMs));
+    const ask = createAsk({ ...options, llmTimeoutMs: 45_000 });
+    complete.mockImplementationOnce(late).mockResolvedValue({ steps: [] });
+    expect(await settle(ask("planner", "s", "u"))).toMatchObject({ status: "fulfilled" });
+    expect(waits()).toEqual([20_000, 20_000]);
+    // Un modelo lento solo contesta con la espera completa: desde ahí se usa siempre.
+    complete.mockClear();
+    complete.mockImplementationOnce(late).mockImplementationOnce(late);
+    await settle(ask("planner", "s", "u"));
+    await settle(ask("planner", "s", "u"));
+    expect(waits()).toEqual([20_000, 20_000, 45_000, 45_000]);
   });
 
   it("informa el tiempo agotado", async () => {
