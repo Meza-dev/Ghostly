@@ -782,3 +782,9 @@ export function createJudge(opts: OrchestratorOptions): JudgeFn {
     return verdict;
   };
 }
+
+/** Puerta a la IA para el núcleo v3: el runner arma los textos y valida la respuesta. */
+export function createAsk(opts: OrchestratorOptions) {
+  return (role: "planner" | "judge", system: string, user: string): Promise<Record<string, unknown>> =>
+    callLlmJson(system + languageDirective(opts.lang), user, opts, role);
+}

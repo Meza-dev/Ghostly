@@ -1,0 +1,118 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { AiProviderError } from "../../assist/ai-provider-error.js";
+import { safeParseRunInput } from "../../schema.js";
+import { runCoreFlow, type AskRole } from "../run.js";
+
+/** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
+let mode: "ok" | "not-saved" | "crash" | "twice" = "ok";
+let people: string[] = [];
+let saves = 0;
+let server: Server;
+let base = "";
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c)).on("end", () => {
+      const page = (html: string, code = 200) => res.writeHead(code, { "content-type": "text/html; charset=utf-8" }).end(html);
+      const go = (to: string, cookie?: string) => res.writeHead(303, { location: to, ...(cookie ? { "set-cookie": cookie } : {}) }).end();
+      if (req.url === "/login") return req.method === "POST" ? go("/people", "s=1") : page(`<form method="post"><label>User <input name="u"></label><label>Password <input type="password" name="p"></label><button>Enter</button></form>`);
+      if (!req.headers.cookie?.includes("s=1")) return go("/login");
+      if (req.method === "POST") {
+        saves += 1;
+        if (mode === "crash") return page("<h1>Oops</h1>", 500);
+        const name = new URLSearchParams(body).get("name") ?? "";
+        if (mode !== "not-saved") people.push(name);
+        if (mode === "twice") people.push(name);
+        return go("/people?ok=1");
+      }
+      return page(`${req.url?.includes("ok=1") ? "<p>Saved!</p>" : ""}<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`);
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => void server.close());
+beforeEach(() => {
+  mode = "ok";
+  people = ["Ana", "Luis"];
+  saves = 0;
+});
+
+const login = { steps: [{ do: "fill", on: 1, value: "admin" }, { do: "fill", on: 2, value: "s3cr3t!" }, { do: "click", on: 3 }], more: true };
+const add = { steps: [{ do: "fill", on: 1, value: "Zoe" }, { do: "click", on: 2 }], more: false, expect: [{ kind: "added", values: ["Zoe"] }] };
+const ok = { verdict: "ok", summary: "Se agregó a Zoe.", reason: "Fila nueva." };
+
+async function run(answers: Partial<Record<AskRole, unknown[]>>, goal = "add Zoe") {
+  const prompts: string[] = [];
+  const ask = async (role: AskRole, _system: string, user: string) => {
+    prompts.push(`${role}\n${user}`);
+    const list = answers[role] ?? [];
+    const answer = list.length > 1 ? list.shift() : list[0];
+    if (answer instanceof Error) throw answer;
+    return answer as Record<string, unknown>;
+  };
+  const input = safeParseRunInput({ baseUrl: `${base}/`, steps: [{ action: "goto", url: "/" }] });
+  if (!input.success) throw input.error;
+  const result = await runCoreFlow({ ...input.data, assist: { v2: true, goal } }, { ask });
+  return { result, prompts, roles: prompts.map((p) => p.split("\n")[0]) };
+}
+
+describe("runCoreFlow", { timeout: 30_000 }, () => {
+  it("aprueba cuando los datos y la revisión final coinciden", async () => {
+    const { result, roles, prompts } = await run({ planner: [login, add], judge: [ok] });
+    expect(result).toMatchObject({ ok: true, verdict: "success", stopReason: "reviewed" });
+    expect(roles).toEqual(["planner", "planner", "judge"]);
+    expect(prompts[2]).toContain("Se agregó: Name: Zoe");
+    expect(people).toEqual(["Ana", "Luis", "Zoe"]);
+  });
+
+  it("nunca deja la contraseña en eventos, resultados ni consultas a la IA", async () => {
+    const { result, prompts } = await run({ planner: [login, add], judge: [ok] });
+    expect(JSON.stringify(result) + prompts.join()).not.toContain("s3cr3t!");
+  });
+
+  it("no aprueba si la IA dice que está bien pero el dato no quedó guardado", async () => {
+    mode = "not-saved";
+    const { result } = await run({ planner: [login, add], judge: [ok] });
+    expect(result).toMatchObject({ ok: false, verdict: "fail-app-bug" });
+    expect(result.verdictReason).toContain("los datos están igual que antes");
+  });
+
+  it("no aprueba si la IA no está de acuerdo, y le muestra lo que nadie pidió", async () => {
+    mode = "twice";
+    const { result, prompts } = await run({ planner: [login, add], judge: [{ verdict: "app-failed", summary: "Se agregó dos veces.", reason: "" }] });
+    expect(prompts.at(-1)?.match(/Se agregó: Name: Zoe/g)).toHaveLength(2);
+    expect(result).toMatchObject({ ok: false, verdict: "fail-app-bug" });
+  });
+
+  it("si la app falla con un 500 lo informa sin gastar otra consulta", async () => {
+    mode = "crash";
+    const { result, roles } = await run({ planner: [login, add], judge: [ok] });
+    expect(result).toMatchObject({ ok: false, verdict: "fail-app-bug", stopReason: "app-blocking-error" });
+    expect(roles).not.toContain("judge");
+    expect(saves).toBe(1);
+  });
+
+  it("no entra en un bucle cuando la IA insiste con lo mismo", async () => {
+    const stuck = { steps: [{ do: "click", on: { name: "No existe" } }], more: true };
+    const { result, roles } = await run({ planner: [login, stuck], judge: [{ verdict: "agent-failed", summary: "No se pudo.", reason: "" }] });
+    expect(result).toMatchObject({ ok: false, verdict: "fail-agent-lost" });
+    expect(roles.length).toBeLessThanOrEqual(5);
+  });
+
+  it("completa lo que falta una sola vez", async () => {
+    const missing = { verdict: "missing", summary: "Falta agregar a Zoe.", reason: "No está en la lista." };
+    const { result, roles } = await run({ planner: [login, { steps: [], more: false }, add], judge: [missing, ok] });
+    expect(result.verdict).toBe("success");
+    expect(roles).toEqual(["planner", "planner", "judge", "planner", "judge"]);
+    const again = await run({ planner: [login, { steps: [], more: false }], judge: [missing] });
+    expect(again.result.verdict).toBe("fail-agent-lost");
+  });
+
+  it("una caída de la IA es un problema de entorno, no de la app", async () => {
+    const { result } = await run({ planner: [new AiProviderError("La IA no respondió.")] });
+    expect(result).toMatchObject({ ok: false, verdict: "inconclusive-environment", stopReason: "ai-provider-failed", verdictReason: "La IA no respondió." });
+  });
+});

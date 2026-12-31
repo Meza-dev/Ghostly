@@ -1,0 +1,373 @@
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { chromium, type Browser, type BrowserContext, type Route, type Video } from "playwright";
+import { AiProviderError } from "../assist/ai-provider-error.js";
+import type { AssistedRunResult } from "../assist/pipeline.js";
+import { describeTypedValue, redactOrTruncateText, redactSecretValues } from "../assist/redaction.js";
+import type { AssistedRunInput, AssistEvent, AssistEventType, Verdict } from "../assist/types.js";
+import type { Step } from "../schema.js";
+import type { StepOutcome } from "../run.js";
+import { Actor, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
+import { sameSite } from "./network.js";
+import { buildPlannerPrompt, buildReviewerPrompt, describeStep, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
+import { describeScreen, findControl, type Control, type Screen } from "./screen.js";
+import { checkExpectation, checkValues, describeChange, diffViews, readView, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+
+export type AskRole = "planner" | "judge";
+export type CoreDeps = {
+  /** Única puerta a la IA. Devuelve el JSON de la respuesta, o vacío si no se entendió. */
+  ask: (role: AskRole, system: string, user: string) => Promise<Record<string, unknown>>;
+  log?: (message: string, details?: Record<string, unknown>) => void;
+};
+export type CoreOptions = { signal?: AbortSignal; maxAiCalls?: number; maxSteps?: number };
+
+const DEFAULT_MAX_AI_CALLS = 12;
+const DEFAULT_MAX_STEPS = 80;
+
+/** Un selector legible para la línea de tiempo y para exportar la prueba. El motor no lo usa. */
+function selectorOf(control: Control | undefined, name: string): string {
+  if (control?.testId) return `[data-testid=${JSON.stringify(control.testId)}]`;
+  const role = { button: "button", link: "link", field: "textbox", select: "combobox", check: "checkbox", radio: "radio", file: "button" }[control?.kind ?? "button"];
+  return `role=${role}[name=${JSON.stringify(control?.name ?? name)}]`;
+}
+/** El control de un paso todavía no ejecutado, si ya está en pantalla. Sirve para saber si su valor es secreto. */
+function controlFor(step: CoreStep, screen: Screen): Control | undefined {
+  if (!("target" in step)) return undefined;
+  const match = findControl(screen, step.target);
+  return "control" in match ? match.control : undefined;
+}
+function toStep(step: CoreStep, control?: Control): Step {
+  if (step.do === "press") return { action: "press", key: step.key };
+  if (step.do === "open") return { action: "goto", url: step.path };
+  const selector = selectorOf(control, step.target.name);
+  if (step.do === "fill") return { action: "fill", selector, value: control?.secret ? "[oculto]" : describeTypedValue(step.target.name, step.value) };
+  if (step.do === "choose") return { action: "selectOption", selector, value: step.value };
+  return { action: step.do, selector };
+}
+
+class Stopped extends Error {}
+
+/**
+ * Ejecuta un objetivo. El código lee, actúa, espera y compara los datos; la IA
+ * traduce el objetivo a pasos y da la revisión final (ver odd/tasks/ghostly-v3-core.md).
+ */
+export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts: CoreOptions = {}): Promise<AssistedRunResult> {
+  const goal = input.assist?.goal;
+  if (!goal) throw new Error("runCoreFlow requiere input.assist.goal");
+  const started = Date.now();
+  const maxMs = input.assist?.maxLoopMs ?? 300_000;
+  const maxAiCalls = opts.maxAiCalls ?? DEFAULT_MAX_AI_CALLS;
+  const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
+  const events: AssistEvent[] = [];
+  const outcomes: StepOutcome[] = [];
+  const results: StepResult[] = [];
+  const aiCalls: Record<AskRole, number> = { planner: 0, judge: 0 };
+  let seq = 0;
+  const emit = (type: AssistEventType, payload: Record<string, unknown>, stepIndex?: number) => {
+    events.push({ seq: seq++, type, at: new Date().toISOString(), ...(stepIndex !== undefined ? { stepIndex } : {}), payload });
+    deps.log?.(`assist/${type}`, { stepIndex, ...payload });
+  };
+  const checkpoint = () => {
+    if (opts.signal?.aborted) throw new Error("run cancelado por el usuario");
+  };
+  const ask = (role: AskRole, system: string, user: string) => {
+    checkpoint();
+    aiCalls[role] += 1;
+    return deps.ask(role, system, user);
+  };
+  const callsLeft = () => maxAiCalls - aiCalls.planner - aiCalls.judge;
+
+  const artifactsDir = input.captureScreenshotAfterEachStep || input.recordVideoOnFailure ? path.join(input.artifactsDir, `run-${started}`) : undefined;
+  if (artifactsDir) await mkdir(artifactsDir, { recursive: true });
+  const browser: Browser = await chromium.launch({ headless: input.headless });
+  let context: BrowserContext | undefined;
+  let video: Video | null = null;
+  let videoPath: string | undefined;
+  const onAbort = () => void browser.close().catch(() => undefined);
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+  let verdict: Verdict = "inconclusive";
+  let reason = "";
+  let stopReason = "completed";
+
+  try {
+    context = await browser.newContext(input.recordVideoOnFailure && artifactsDir ? { recordVideo: { dir: artifactsDir } } : undefined);
+    const ctx = context;
+    const page = await ctx.newPage();
+    video = page.video();
+    page.setDefaultTimeout(input.defaultTimeoutMs);
+    const actor = new Actor(page, { baseUrl: input.baseUrl });
+    await page.goto(input.baseUrl, { waitUntil: "domcontentloaded", timeout: input.defaultTimeoutMs });
+
+    // Datos de cada pantalla antes de tocar nada, leídos en otra pestaña mientras se sigue trabajando.
+    const before = new Map<string, { url: string; view: Promise<View | undefined> }>();
+    const remember = (screen: Screen) => {
+      const key = viewKey(screen.url);
+      if (before.has(key) || !sameSite(screen.url, input.baseUrl)) return;
+      const seen = viewFromScreen(screen, nextPageControl(screen, new Set(["1"])) !== undefined);
+      before.set(key, { url: screen.url, view: readView(ctx, screen.url, input.baseUrl).then((v) => v ?? seen) });
+    };
+    const baselines = () => Promise.all(Array.from(before.values(), (b) => b.view));
+
+    let screen = await actor.look();
+    remember(screen);
+    emit("recon", { url: screen.url, title: screen.title, nodeCount: screen.controls.length, treeMarkdown: describeScreen(screen) });
+
+    let expect: Expectation[] = [];
+    let blocked = "";
+    const asked = new Set<string>();
+
+    /** La lista completa de la pantalla actual, con todas sus páginas. Después de un envío se vuelve a leer. */
+    const fresh = new Map<string, Promise<View | undefined>>();
+    let changed = false;
+    const latest = () => {
+      const key = viewKey(screen.url);
+      const first = before.get(key);
+      if (!changed || !first) return first?.view;
+      if (!fresh.has(key)) fresh.set(key, readView(ctx, first.url, input.baseUrl));
+      return fresh.get(key);
+    };
+
+    const plan = async (why: string): Promise<Plan> => {
+      let note = why;
+      const here = new Set(screen.lists.flatMap((l) => l.rows.map((r) => r.cells.join("|"))));
+      const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
+      const known = paged ? await latest() : undefined;
+      const otherPages = paged ? (known?.lists.flatMap((l) => l.rows) ?? []).filter((r) => !here.has(r.join("|"))).slice(0, 150).map((r) => r.filter(Boolean).join(" | ")) : [];
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        // La última consulta queda reservada para la revisión final.
+        if (callsLeft() <= 1) throw new Stopped("ai-calls-exhausted");
+        const raw = await ask("planner", PLANNER_SYSTEM_PROMPT, buildPlannerPrompt({ goal, screen, otherPages, results, reason: note }));
+        const read = readPlan(raw, screen);
+        if ("plan" in read) return read.plan;
+        note = `${why} Tu respuesta anterior no se pudo usar: ${read.error}.`;
+      }
+      throw new Stopped("plan-unusable");
+    };
+
+    const execute = async (step: CoreStep): Promise<StepResult> => {
+      checkpoint();
+      if (Date.now() - started > maxMs) throw new Stopped("time-exhausted");
+      if (results.length >= maxSteps) throw new Stopped("steps-exhausted");
+      if (step.do === "click" || step.do === "press") await baselines();
+      const index = results.length;
+      const planned = controlFor(step, screen);
+      emit("step_start", { step: toStep(step, planned), description: describeStep(step, planned?.secret) }, index);
+      const result = await actor.perform(step);
+      results.push(result);
+      if (result.sent.length > 0) {
+        changed = true;
+        fresh.clear();
+      }
+      screen = result.after;
+      remember(screen);
+      let screenshotPath: string | undefined;
+      if (input.captureScreenshotAfterEachStep && artifactsDir) {
+        screenshotPath = path.join(artifactsDir, `step-${index}-${result.status}.png`);
+        await actor.page.screenshot({ path: screenshotPath, fullPage: true }).catch(() => (screenshotPath = undefined));
+      }
+      const ok = result.status === "done";
+      const shown = toStep(step, result.control);
+      outcomes.push({ index, action: shown.action, ok, ...(ok ? {} : { error: result.detail }), ...(screenshotPath ? { screenshotPath } : {}) });
+      const description = describeStep(step, result.control?.secret);
+      emit(ok ? "step_success" : "step_failure", { step: shown, description, ...(ok ? {} : { error: result.detail, status: result.status }), ...(screenshotPath ? { screenshotPath } : {}) }, index);
+      return result;
+    };
+
+    /** Planea y ejecuta hasta terminar o trabarse. Devuelve cómo terminó. */
+    const work = async (firstReason: string): Promise<string> => {
+      let why = firstReason;
+      for (;;) {
+        const next = await plan(why);
+        if (next.expect.length > 0) expect = next.expect;
+        emit("plan_chunk", { steps: next.steps.map((s) => ({ ...toStep(s, controlFor(s, screen)), description: describeStep(s, controlFor(s, screen)?.secret) })), hasMore: next.more, reason: why });
+        if (next.blocked) {
+          blocked = next.blocked;
+          return `La planificación dice que no se puede: ${next.blocked}`;
+        }
+        // Misma pantalla y misma respuesta: insistir no cambia nada.
+        const signature = `${screenKey(screen)}${JSON.stringify(next.steps)}${JSON.stringify(why)}`;
+        if (next.steps.length > 0 && asked.has(signature)) return `Se trabó: ${why}`;
+        asked.add(signature);
+
+        let trouble: StepResult | undefined;
+        for (const step of next.steps) {
+          const result = await execute(step);
+          if (result.status !== "done") {
+            trouble = result;
+            break;
+          }
+        }
+        if (trouble?.status === "app-error") throw new Stopped("app-error");
+        if (trouble) {
+          why = `El paso "${describeStep(trouble.step, trouble.control?.secret)}" no funcionó: ${trouble.detail}.${trouble.appeared.length > 0 ? ` La pantalla mostró: ${trouble.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
+          continue;
+        }
+        if (!next.more) return "Se hicieron todos los pasos planeados.";
+        why = "Los pasos anteriores se hicieron. Esta es la pantalla nueva: seguí con lo que falta.";
+      }
+    };
+
+    /** Hay datos que la lista no muestra: se abre el registro para verlos, sin poder enviar nada. Devuelve lo que se vio. */
+    const lookFor = async (missing: ValueCheck[], changes: Change[]): Promise<Map<ValueCheck, string>> => {
+      const found = new Map<ValueCheck, string>();
+      const home = before.get(changes.find((c) => c.kind === "added" || c.kind === "modified")?.view ?? "")?.url;
+      if (missing.length === 0 || !home) return found;
+      const target = actor.page;
+      const readOnly = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) ? route.continue() : route.abort());
+      await target.goto(home, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+      screen = await actor.look();
+      await target.route("**/*", readOnly);
+      try {
+        const list = missing.map((v) => `"${v.field}" = "${v.value}"`).join(", ");
+        for (let i = 0; i < 2 && found.size < missing.length && callsLeft() > 2; i += 1) {
+          const next = await plan(`Todo lo que pide el objetivo ya se hizo. Falta ver si quedó guardado ${list}, que la lista no muestra. Abrí ese registro con su control para ver el detalle o editarlo; el programa lee el dato y no permite guardar nada. Solo si el registro no tiene ningún control para abrirlo, devolvé "steps": [] y "more": false.`);
+          for (const step of next.steps) if ((await execute(step)).status !== "done") break;
+          const seen = viewFromScreen(screen, false);
+          for (const v of missing) {
+            const field = seen.fields.find((f) => f.name === v.field);
+            if (field) found.set(v, field.value);
+            else if (viewTexts(seen).some((t) => shows(t, v.value))) found.set(v, v.value);
+          }
+          if (!next.more) break;
+        }
+      } catch (error) {
+        if (!(error instanceof Stopped)) throw error;
+      } finally {
+        await target.unroute("**/*", readOnly);
+      }
+      return found;
+    };
+
+    type Facts = { changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
+    const verify = async (): Promise<Facts> => {
+      const pairs = await Promise.all(Array.from(before, async ([key, b]) => ({ key, from: await b.view, to: await readView(ctx, b.url, input.baseUrl) })));
+      for (const p of pairs) {
+        if (p.to || !p.from) continue;
+        // La sesión puede vivir solo en la pestaña principal: se recarga ahí.
+        await actor.page.goto(p.from.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+        const seen = await actor.look();
+        if (viewKey(seen.url) === p.key) p.to = viewFromScreen(seen, nextPageControl(seen, new Set(["1"])) !== undefined);
+      }
+      const after = pairs.flatMap((p) => (p.to ? [p.to] : []));
+      const changes = pairs.flatMap((p) => (p.from && p.to ? diffViews(p.from, p.to) : []));
+      const checks: string[] = [];
+      const problems: Facts["problems"] = [];
+      const bad = (text: string, app: boolean) => {
+        checks.push(`MAL: ${text}`);
+        problems.push({ text, app });
+      };
+      const values = checkValues(sentValues(results), changes, after);
+      const shown = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), changes);
+      for (const v of values) {
+        const opened = shown.get(v);
+        if (opened !== undefined) {
+          if (shows(opened, v.value)) checks.push(`BIEN: "${v.field}" quedó con "${v.value}" (visto al abrir el registro)`);
+          else bad(`se envió "${v.field}" = "${v.value}" y al abrir el registro dice "${opened}"`, true);
+          continue;
+        }
+        if (v.result === "found") checks.push(`BIEN: "${v.field}" quedó con "${v.value}"`);
+        else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
+        else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
+        else if (v.delivered) {
+          checks.push(`SIN COMPROBAR: "${v.field}" = "${v.value}" se envió y la app lo aceptó, pero ninguna pantalla recorrida lo muestra`);
+          problems.push({ text: `no se pudo comprobar "${v.field}" = "${v.value}": ninguna pantalla recorrida lo muestra`, app: false });
+        }
+        else bad(`"${v.field}" = "${v.value}" no quedó en ninguna pantalla`, true);
+      }
+      for (const e of expect) {
+        const { result, unseen } = checkExpectation(e, changes, after, screen);
+        const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
+        const text = `${label}: ${e.values.join(", ")}`;
+        if (result === "met") checks.push(`BIEN: ${text}`);
+        else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
+        else bad(`no se cumple lo esperado (${text})`, false);
+      }
+      const accepted = results.some((r) => !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
+      if (accepted && changes.length === 0) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
+      const unread = pairs.filter((p) => !p.to).map((p) => p.key);
+      if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
+      if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });
+      emit("victory_check", { horizon: 0, configured: expect.length > 0, met: problems.length === 0, checks, changes: changes.map(describeChange) });
+      return { changes, checks, problems, after };
+    };
+
+    const review = async (facts: Facts, stopped: string): Promise<Review | undefined> => {
+      const wanted = input.assist?.victory?.textIncludes ?? [];
+      const seen = wanted.filter((t) => results.some((r) => r.step.do !== "fill" && r.appeared.some((a) => a.toLowerCase().includes(t.toLowerCase()))));
+      const hint = wanted.length > 0 ? `PISTA DEL USUARIO: esperaba ver ${wanted.map((t) => `"${t}"`).join(", ")}; ${seen.length > 0 ? `apareció ${seen.map((t) => `"${t}"`).join(", ")}` : "no apareció"}. Es una pista, no una prueba.` : undefined;
+      const user = buildReviewerPrompt({ goal, results, stopped, changes: facts.changes.map(describeChange), checks: facts.checks, screen, ...(hint ? { hint } : {}) });
+      return readReview(await ask("judge", REVIEWER_SYSTEM_PROMPT, user)) ?? (callsLeft() > 0 ? readReview(await ask("judge", REVIEWER_SYSTEM_PROMPT, user)) : undefined);
+    };
+
+    const LIMITS: Record<string, string> = {
+      "ai-calls-exhausted": "Se alcanzó el límite de consultas a la IA.", "time-exhausted": "Se alcanzó el tiempo máximo.",
+      "steps-exhausted": "Se alcanzó el máximo de pasos.", "plan-unusable": "La IA no devolvió un plan que se pueda ejecutar.",
+    };
+    let why = "Es el comienzo.";
+    for (let round = 0; ; round += 1) {
+      let stopped = "";
+      let limit: string | undefined;
+      try {
+        stopped = await work(why);
+      } catch (error) {
+        if (!(error instanceof Stopped)) throw error;
+        limit = error.message;
+        stopped = LIMITS[limit] ?? limit;
+      }
+      if (limit === "app-error") {
+        // Hecho medido: no hace falta preguntarle a nadie.
+        const last = results[results.length - 1];
+        verdict = "fail-app-bug";
+        stopReason = "app-blocking-error";
+        reason = `${last?.detail ?? "La app falló"} al ${describeStep(last?.step as CoreStep, last?.control?.secret)}.`;
+        break;
+      }
+      const facts = await verify();
+      const final = await review(facts, stopped);
+      const problems = facts.problems.map((p) => p.text).join("; ");
+      if (final?.verdict === "missing" && round === 0 && !limit && !blocked && callsLeft() > 1) {
+        why = `La revisión final dice que falta: ${final.reason || final.summary}. Hacé solo lo que falta, sin repetir lo que ya quedó hecho.`;
+        screen = await actor.look();
+        continue;
+      }
+      stopReason = limit ?? "reviewed";
+      reason = final ? [final.summary, final.reason].filter(Boolean).join(" ") : "La revisión final no devolvió una respuesta válida.";
+      if (problems) reason += ` Comprobación: ${problems}.`;
+      const byAi: Record<Review["verdict"], Verdict> = {
+        ok: "success", missing: "fail-agent-lost", "app-failed": "fail-app-bug", "agent-failed": "fail-agent-lost", "goal-impossible": "fail-test-broken", unsure: "inconclusive",
+      };
+      verdict = final ? byAi[final.verdict] : "inconclusive";
+      // Aprobar exige que el código y la IA coincidan.
+      if (verdict === "success" && facts.problems.length > 0) verdict = facts.problems.some((p) => p.app) ? "fail-app-bug" : "inconclusive";
+      break;
+    }
+  } catch (error) {
+    if (!(error instanceof AiProviderError)) throw opts.signal?.aborted ? new Error("run cancelado por el usuario") : error;
+    verdict = "inconclusive-environment";
+    reason = error.message;
+    stopReason = "ai-provider-failed";
+  } finally {
+    opts.signal?.removeEventListener("abort", onAbort);
+    await context?.close().catch(() => undefined);
+    videoPath = input.recordVideoOnFailure ? await video?.path().catch(() => undefined) : undefined;
+    await browser.close().catch(() => undefined);
+  }
+
+  const ok = verdict === "success";
+  const verdictReason = redactOrTruncateText(redactSecretValues(reason)) || undefined;
+  const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control));
+  emit("judge_verdict", { reason: stopReason, verdict, summary: verdictReason });
+  emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls });
+  return {
+    ok,
+    durationMs: Date.now() - started,
+    steps: outcomes,
+    ...(videoPath ? { videoPath } : {}),
+    events,
+    ...(finalPlan.length > 0 ? { finalPlan } : {}),
+    stopReason,
+    verdict,
+    ...(verdictReason ? { verdictReason } : {}),
+  };
+}

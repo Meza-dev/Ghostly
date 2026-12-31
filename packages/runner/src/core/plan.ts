@@ -1,0 +1,174 @@
+import { z } from "zod";
+import type { CoreStep, StepResult } from "./act.js";
+import { describeScreen, targetOf, type Screen, type Target } from "./screen.js";
+import type { Expectation } from "./verify.js";
+
+export const PLANNER_SYSTEM_PROMPT = `Planificás pruebas de aplicaciones web. Recibís un OBJETIVO y la PANTALLA actual, con cada control numerado entre corchetes. Un programa ejecuta tus pasos y comprueba los datos; vos solo decidís qué hacer.
+
+Respondé SOLO este JSON:
+{"steps": [...], "more": true, "expect": [...], "blocked": ""}
+
+"steps": acciones en orden. Formas válidas:
+{"do":"fill","on":3,"value":"texto"}            completar un campo
+{"do":"choose","on":4,"value":"texto exacto de la opción"}   elegir en una lista
+{"do":"check","on":5} / {"do":"uncheck","on":5}  casillas
+{"do":"click","on":6}                           botones, enlaces y opciones
+{"do":"press","key":"Enter"}                    teclado
+"on" es el número de un control de ESTA pantalla. Para un control que recién va a aparecer después de un paso anterior, y solo si conocés su texto, usá {"name":"Guardar"} o {"name":"Editar","row":"texto que identifica la fila"}. Con "row" el programa también busca la fila en las otras páginas de la lista.
+
+Reglas:
+1. Incluí todos los pasos que se pueden hacer con esta pantalla, también el botón que envía o guarda. Si un paso abre otra pantalla o un formulario que todavía no ves, terminá ahí con "more": true; después vas a recibir la pantalla nueva.
+2. "more": false solo si con estos pasos queda hecho TODO el objetivo, cada una de sus partes.
+3. Usá los datos del objetivo tal cual. No inventes datos. No toques los campos que el objetivo no menciona.
+4. Mirá los pasos ya hechos: no repitas lo que ya quedó hecho, salvo que el objetivo pida hacerlo más de una vez.
+5. No agregues pasos para comprobar si se guardó: eso lo hace el programa. Si el objetivo pide revisar un dato, llegá hasta la pantalla donde se ve y terminá sin tocar nada.
+6. Antes de borrar o cambiar algo, asegurate de que sea exactamente lo que pide el objetivo.
+7. "blocked": solo si el objetivo es imposible en esta app; explicá por qué. Si no, "".
+
+"expect": lo que tiene que verse en los datos de la app cuando TODO el objetivo esté cumplido. Una entrada por registro:
+{"kind":"added","values":["Ana Gómez","ana@x.com"]}   se agrega un registro que muestra esos valores
+{"kind":"removed","values":["Ana Gómez"]}            desaparece ese registro
+{"kind":"modified","values":["Ana Gómez","Salta"]}   ese registro cambia y pasa a mostrar esos valores
+{"kind":"present","values":["Ana Gómez","Salta"]}    para objetivos que piden revisar un dato: los valores que AFIRMA el objetivo, aunque la pantalla muestre otros
+{"kind":"absent","values":["Ana Gómez"]}             tiene que no estar
+Poné valores cortos, copiados del objetivo o de la pantalla, sin frases explicativas. No incluyas usuario ni contraseña.`;
+
+const onSchema = z.union([z.preprocess((v) => (typeof v === "string" ? Number(v.replace(/[[\]]/g, "")) : v), z.number().int().positive()), z.object({ name: z.string().min(1), row: z.string().min(1).nullish() })]);
+const stepSchema = z.discriminatedUnion("do", [
+  z.object({ do: z.enum(["click"]), on: onSchema }),
+  z.object({ do: z.enum(["check"]), on: onSchema }),
+  z.object({ do: z.enum(["uncheck"]), on: onSchema }),
+  z.object({ do: z.enum(["fill"]), on: onSchema, value: z.coerce.string() }),
+  z.object({ do: z.enum(["choose"]), on: onSchema, value: z.coerce.string() }),
+  z.object({ do: z.enum(["press"]), key: z.string().min(1) }),
+]);
+/** Los modelos chicos a veces escriben el control directo en el paso, sin "on". */
+const tidyStep = (raw: unknown): unknown => {
+  if (!raw || typeof raw !== "object" || "on" in raw || !("name" in raw)) return raw;
+  const { name, row, ...rest } = raw as Record<string, unknown>;
+  return { ...rest, on: { name, row } };
+};
+const planSchema = z.object({
+  steps: z.array(z.preprocess(tidyStep, stepSchema)).default([]),
+  more: z.boolean().default(false),
+  expect: z.array(z.object({ kind: z.enum(["added", "removed", "modified", "present", "absent"]), values: z.array(z.coerce.string().trim().min(1)).min(1) })).default([]),
+  blocked: z.string().nullish(),
+});
+
+export type Plan = { steps: CoreStep[]; more: boolean; expect: Expectation[]; blocked: string };
+
+/** Traduce la respuesta de la IA a pasos ejecutables. Lo que no se entiende se devuelve explicado, nunca se descarta. */
+export function readPlan(raw: unknown, screen: Screen): { plan: Plan } | { error: string } {
+  const parsed = planSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return { error: `Formato inválido en "${issue?.path.join(".") ?? ""}": ${issue?.message ?? ""}` };
+  }
+  const steps: CoreStep[] = [];
+  for (const s of parsed.data.steps) {
+    if (s.do === "press") {
+      steps.push(s);
+      continue;
+    }
+    let target: Target;
+    let action = s.do;
+    if (typeof s.on === "number") {
+      const control = screen.controls[s.on - 1];
+      if (!control) return { error: `El control [${s.on}] no existe en esta pantalla` };
+      target = targetOf(screen, control);
+      // Cada acción necesita su tipo de control; un clic sirve para cualquiera.
+      if (control.kind === "select" && s.do === "fill") action = "choose";
+      if (control.kind === "field" && s.do === "choose") action = "fill";
+      const expected = { fill: ["field"], choose: ["select"], check: ["check", "radio"], uncheck: ["check"] }[action as string];
+      if (expected && !expected.includes(control.kind)) return { error: `"${s.do}" no se puede usar en [${s.on}] "${control.name}"` };
+    } else target = { name: s.on.name, ...(s.on.row ? { row: s.on.row } : {}) };
+    if ("value" in s) steps.push({ do: action as "fill" | "choose", target, value: s.value });
+    else steps.push({ do: s.do as "click" | "check" | "uncheck", target });
+  }
+  const blocked = parsed.data.blocked?.trim() ?? "";
+  if (steps.length === 0 && parsed.data.more && !blocked) return { error: 'Falta algo por hacer ("more": true) pero no hay ningún paso' };
+  return { plan: { steps, more: parsed.data.more, expect: parsed.data.expect, blocked } };
+}
+
+const quoted = (list: string[], max: number) => list.slice(0, max).map((t) => `"${t.slice(0, 160)}"`).join(", ");
+
+export function describeStep(step: CoreStep, secret = false): string {
+  if (step.do === "press") return `tecla ${step.key}`;
+  if (step.do === "open") return `abrir ${step.path}`;
+  const where = step.target.row ? ` (fila "${step.target.row}")` : "";
+  const verb = { click: "clic en", check: "marcar", uncheck: "desmarcar", fill: "completar", choose: "elegir en" }[step.do];
+  return `${verb} "${step.target.name}"${where}${"value" in step ? ` = "${secret ? "[oculto]" : step.value}"` : ""}`;
+}
+
+export function describeResult(r: StepResult): string {
+  const bits = [describeStep(r.step, r.control?.secret)];
+  bits.push(r.status === "done" ? "hecho" : `NO SE HIZO: ${r.detail}`);
+  for (const s of r.sent) bits.push(`envió ${s.method} ${new URL(s.url).pathname} (respuesta ${s.status ?? "sin respuesta"})`);
+  if (r.dialog) bits.push(`el navegador preguntó "${r.dialog}" y se aceptó`);
+  if (r.step.do !== "fill" && r.appeared.length > 0) bits.push(`apareció ${quoted(r.appeared, 4)}`);
+  return bits.join(" → ");
+}
+
+export function buildPlannerPrompt(ctx: { goal: string; screen: Screen; otherPages: string[]; results: StepResult[]; reason: string }): string {
+  return [
+    `OBJETIVO: ${ctx.goal}`,
+    "",
+    ctx.results.length > 0 ? `PASOS YA HECHOS:\n${ctx.results.map((r, i) => `${i + 1}. ${describeResult(r)}`).join("\n")}` : "PASOS YA HECHOS: ninguno",
+    "",
+    `POR QUÉ TE CONSULTO: ${ctx.reason}`,
+    "",
+    "PANTALLA ACTUAL:",
+    describeScreen(ctx.screen).slice(0, 24_000),
+    ...(ctx.otherPages.length > 0 ? ["", 'FILAS EN OTRAS PÁGINAS DE LA LISTA (no hace falta pasar de página: usá {"name":"...","row":"..."}):', ...ctx.otherPages.map((r) => `- ${r}`)] : []),
+  ].join("\n");
+}
+
+export const REVIEWER_SYSTEM_PROMPT = `Sos la revisión final de una prueba de una aplicación web. Un programa ya ejecutó los pasos, recargó la app y comparó los datos de antes y después. Decidí si el OBJETIVO quedó cumplido, usando solo esa evidencia.
+
+Respondé SOLO este JSON:
+{"verdict":"ok","summary":"...","reason":"..."}
+
+"verdict":
+- "ok": se cumplió cada parte del objetivo y no cambió nada que el objetivo no pidiera.
+- "missing": falta hacer algo y todavía se puede hacer. En "reason" decí exactamente qué falta.
+- "app-failed": los pasos fueron correctos, pero la app hizo algo mal: no guardó, guardó distinto, perdió o borró datos de más, duplicó, o dio error.
+- "agent-failed": los pasos fueron equivocados o incompletos y ya no se puede arreglar.
+- "goal-impossible": lo que pide o afirma el objetivo no es cierto o no existe en la app.
+- "unsure": la evidencia no alcanza para decidir.
+
+Cómo revisar:
+1. Compará el objetivo con CAMBIOS EN LOS DATOS, dato por dato: nombres, números, cantidades y cuántos registros.
+2. Un mensaje de éxito no prueba nada si los datos no cambiaron como se pidió.
+3. Mirá también lo que NO se pidió: registros borrados de más, duplicados, u otros campos que cambiaron. Los efectos normales de la acción (un estado inicial, un total, el stock que baja al pedir) están bien.
+4. Si el objetivo solo pide revisar un dato, compará el dato con lo que se ve, y confirmá que no se cambió nada.
+5. Que una fila se vea en otra página o en otro orden no es un problema.
+
+"summary": una o dos frases simples para el usuario, sin términos técnicos: qué se probó y qué pasó. "reason": la evidencia concreta.`;
+
+const reviewSchema = z.object({
+  verdict: z.enum(["ok", "missing", "app-failed", "agent-failed", "goal-impossible", "unsure"]),
+  summary: z.string().default(""),
+  reason: z.string().default(""),
+});
+export type Review = z.infer<typeof reviewSchema>;
+export const readReview = (raw: unknown): Review | undefined => {
+  const parsed = reviewSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+};
+
+export function buildReviewerPrompt(ctx: { goal: string; results: StepResult[]; stopped: string; changes: string[]; checks: string[]; screen: Screen; hint?: string }): string {
+  const list = (items: string[], none: string) => (items.length > 0 ? items.map((t) => `- ${t}`).join("\n") : `- ${none}`);
+  return [
+    `OBJETIVO: ${ctx.goal}`,
+    "",
+    `PASOS:\n${ctx.results.map((r, i) => `${i + 1}. ${describeResult(r)}`).join("\n") || "ninguno"}`,
+    `Cómo terminó: ${ctx.stopped}`,
+    "",
+    `CAMBIOS EN LOS DATOS (después de recargar; es todo lo que cambió en las pantallas recorridas):\n${list(ctx.changes, "ninguno")}`,
+    "",
+    `COMPROBACIONES DEL PROGRAMA:\n${list(ctx.checks, "ninguna")}`,
+    ...(ctx.hint ? ["", ctx.hint] : []),
+    "",
+    `ÚLTIMA PANTALLA:\n${describeScreen(ctx.screen).slice(0, 10_000)}`,
+  ].join("\n");
+}
