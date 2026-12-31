@@ -68,7 +68,7 @@ export function targetOf(screen: Screen, control: Control): Target {
   const { kind, name, row, place, testId } = control;
   const twins = screen.controls.filter((c) => c.kind === kind && c.name === name && c.row === row && c.place === place);
   const nth = twins.indexOf(control);
-  return { kind, name, ...(row ? { row } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}), ...(nth > 0 ? { nth } : {}) };
+  return { kind, name, ...(row ? { row } : {}), ...(place ? { place } : {}), ...(testId ? { testId } : {}), ...(twins.length > 1 ? { nth } : {}) };
 }
 
 export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[] };

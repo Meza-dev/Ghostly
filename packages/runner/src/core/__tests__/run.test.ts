@@ -33,7 +33,7 @@ beforeAll(async () => {
         if (mode === "twice") people.push(name);
         return go("/people?ok=1");
       }
-      if (mode.startsWith("city")) return page(`<form method="post"><label>City <input name="city" value="${city}"></label><button>Save</button></form>`);
+      if (mode.startsWith("city")) return page(`<table><tr><th>Name</th><th>City</th></tr><tr><td>Ana</td><td>${city}</td></tr></table><form method="post"><label>Name <input name="name" value="Ana"></label><label>City <input name="city" value="${city}"></label><button>Save</button></form>`);
       return page(`${req.url?.includes("ok=1") ? "<p>Saved!</p>" : ""}<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Name <input name="name"></label><button>Add</button></form>`);
     });
   });
@@ -150,15 +150,17 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const recipe = await saved();
     people = ["Ana", "Luis"];
     recipe!.steps[4] = { do: "click", target: { name: "Botón viejo" } };
-    const { result, roles, prompts } = await run({ planner: [{ ...add, steps: [{ do: "click", on: 2 }] }], judge: [ok] }, full, { recipe });
+    const { result, roles, prompts } = await run({ planner: [{ steps: [{ do: "click", on: 2 }], more: false }], judge: [ok] }, full, { recipe });
     expect(prompts[0]).toContain("Botón viejo");
     expect(roles).toEqual(["planner", "judge"]);
     expect(result).toMatchObject({ ok: true, replay: "partial" });
+    // Lo que tiene que verse al final no se pierde por haber replaneado una parte.
+    expect(result.recipe?.expect).toEqual(add.expect);
     expect(people).toEqual(["Ana", "Luis", "Zoe"]);
   });
 
   it("volver a guardar lo que ya estaba no es una falla de la app; perder un cambio, sí", async () => {
-    const setCity = { steps: [{ do: "fill", on: 1, value: "Salta" }, { do: "click", on: 2 }], more: false, expect: [{ kind: "modified", values: ["Salta"] }] };
+    const setCity = { steps: [{ do: "fill", on: 2, value: "Salta" }, { do: "click", on: 3 }], more: false, expect: [{ kind: "modified", values: ["Salta"] }] };
     mode = "city";
     city = "Salta";
     expect((await run({ planner: [login, setCity], judge: [ok] }, "set city Salta")).result.verdict).toBe("success");

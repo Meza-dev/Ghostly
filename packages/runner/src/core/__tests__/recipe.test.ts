@@ -32,6 +32,20 @@ describe("recetas", () => {
     expect(buildRecipe(goal, [did({ do: "fill", target: target(5), value: "19.5" }, on(5))], [], [])).toBeUndefined();
     expect(buildRecipe(goal, good, [{ kind: "modified", values: ["Hammer", "Stock 22"] }], [])).toBeUndefined();
   });
+  it("no guarda un botón elegido entre varios por los datos de hoy", () => {
+    const pick = (name: string, others: string[], ask: string, extra: Partial<CoreStep & { target: object }> = {}) => {
+      const all = [name, ...others].map((n, i) => c(i + 1, "button", n));
+      const view: Screen = { ...screen, controls: all };
+      const step = { do: "click", target: { kind: "button", name }, ...extra } as CoreStep;
+      return buildRecipe(ask, [{ ...did(step, all[0]), before: view, after: view }], [], []);
+    };
+    expect(pick("Buy Tape", ["Buy Hammer"], "Buy the cheapest product")).toBeUndefined();
+    expect(pick("Buy Tape", ["Buy Hammer"], "Buy a Tape")).toBeDefined();
+    expect(pick("New product", ["New order"], "Add a product called Zoe")).toBeDefined();
+    expect(pick("Tape $6", ["Hammer $9"], "Open the cheapest product")).toBeUndefined();
+    expect(pick("Delete", ["Delete"], "Delete the oldest note", { target: { kind: "button", name: "Delete", nth: 0 } })).toBeUndefined();
+    expect(pick("Save", ["Cancel"], "Add Zoe")).toBeDefined();
+  });
   it("salta un paso que no llegó a hacerse, y no guarda corridas con tropiezos reales", () => {
     const missing = did({ do: "click", target: { name: "Otro" } }, undefined, "missing");
     expect(buildRecipe(goal, [missing, ...good], [], [])?.steps).toHaveLength(4);

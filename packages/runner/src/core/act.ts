@@ -4,7 +4,8 @@ import { findControl, plain, readScreen, targetOf, type Control, type Screen, ty
 
 export type CoreStep =
   | { do: "click" | "check" | "uncheck"; target: Target }
-  | { do: "fill" | "choose"; target: Target; value: string }
+  /** `secret`: viene de una contraseña guardada; no se informa aunque el campo ya no esté. */
+  | { do: "fill" | "choose"; target: Target; value: string; secret?: true }
   | { do: "press"; key: string }
   | { do: "open"; path: string };
 

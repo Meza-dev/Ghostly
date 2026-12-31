@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { findControl, plain, type Target } from "./screen.js";
+import { findControl, plain, type Control, type Target } from "./screen.js";
 import { shows, type Expectation } from "./verify.js";
 
 /** Un paso guardado. Una contraseña nunca se guarda: `at` dice en qué parte del objetivo está escrita. */
@@ -13,7 +13,7 @@ const MAX_STEPS = 80;
 const text = z.string().min(1).max(2_000);
 const target = z.object({
   kind: z.enum(["button", "link", "field", "select", "check", "radio", "file"]).optional(),
-  name: z.string().max(2_000), row: text.optional(), place: text.optional(), testId: text.optional(), nth: z.number().int().min(0).max(1_000).optional(),
+  name: z.string().max(2_000), row: text.optional(), place: text.optional(), testId: text.optional(),
 }).strict();
 const step = z.union([
   z.object({ do: z.enum(["click", "check", "uncheck"]), target }).strict(),
@@ -43,20 +43,48 @@ const fromGoal = (goal: string, s: SavedStep): boolean => {
 };
 const expectFromGoal = (goal: string, e: Expectation): boolean => e.values.every((v) => !/\d/.test(v) || inGoal(goal, v));
 
+const words = (t: string) => plain(t).split(" ").filter(Boolean);
+/** El control se eligió por un dato de la pantalla ("Comprar Cinta" entre varios "Comprar …") y el objetivo no lo nombra. */
+function chosenByData(goal: string, r: StepResult, control: Control): boolean {
+  const { name, kind } = control;
+  if (inGoal(goal, name)) return false;
+  if (kind === "radio" || words(name).some((w) => /\d/.test(w) && !inGoal(goal, w))) return true;
+  if (r.before.lists.some((l) => l.rows.some((row) => row.cells.some((c) => plain(c) === plain(name))))) return true;
+  const mine = words(name);
+  return r.before.controls.some((c) => {
+    if (c.kind !== kind || c.name === name) return false;
+    const other = words(c.name);
+    if (mine[0] !== other[0] && mine.at(-1) !== other.at(-1)) return false;
+    return !mine.some((w) => !other.includes(w) && inGoal(goal, w));
+  });
+}
+
 const NO_ACTION = new Set(["missing", "ambiguous", "covered", "disabled"]);
 
 function save(goal: string, r: StepResult): SavedStep | undefined {
   const s = r.step;
   if (s.do === "press") return s;
   if (s.do === "open" || !r.control) return undefined;
+  // "El segundo" de varios iguales depende del orden de hoy.
+  if (s.target.nth !== undefined) return undefined;
   let target: Target = s.target;
+  const lands = (t: Target) => {
+    const match = findControl(r.before, t);
+    return "control" in match && match.control.id === r.control?.id;
+  };
   if (r.control.row) {
     // El identificador interno de una fila cambia con los datos: se guarda lo que nombra el objetivo.
-    const cell = r.control.row.split(" | ").find((c) => plain(c) !== "" && inGoal(goal, c));
+    const cell = r.control.row.split(" | ").find((c) => /\p{L}/u.test(c) && inGoal(goal, c));
     if (!cell) return undefined;
     target = { kind: r.control.kind, name: r.control.name, row: cell };
-    const match = findControl(r.before, target);
-    if (!("control" in match) || match.control.id !== r.control.id) return undefined;
+    if (!lands(target)) return undefined;
+  } else {
+    if (!("value" in s) && chosenByData(goal, r, r.control)) return undefined;
+    if (/\d/.test(target.testId ?? "")) {
+      const { testId: _, ...rest } = target;
+      target = rest;
+      if (!lands(target)) return undefined;
+    }
   }
   if (!("value" in s)) return { do: s.do, target };
   if (!r.control.secret) return { do: s.do, target, value: s.value };
@@ -78,6 +106,8 @@ export function buildRecipe(goal: string, results: StepResult[], expect: Expecta
   };
   const steps = pack(results);
   if (!steps || steps.length === 0 || steps.length > MAX_STEPS || !expect.every((e) => expectFromGoal(goal, e))) return undefined;
+  const secrets = results.flatMap((r) => (r.control?.secret && "value" in r.step ? [r.step.value] : []));
+  if (expect.some((e) => e.values.some((v) => secrets.includes(v)))) return undefined;
   return { version: 1, steps, expect, look: pack(look) ?? [] };
 }
 
@@ -91,4 +121,4 @@ export function readRecipe(raw: unknown, goal: string): Recipe | undefined {
 }
 
 export const toCoreStep = (goal: string, s: SavedStep): CoreStep =>
-  typesValue(s) ? { do: s.do, target: s.target, value: s.at ? goal.slice(s.at[0], s.at[0] + s.at[1]) : (s.value ?? "") } : s;
+  typesValue(s) ? { do: s.do, target: s.target, value: s.at ? goal.slice(s.at[0], s.at[0] + s.at[1]) : (s.value ?? ""), ...(s.at ? { secret: true as const } : {}) } : s;

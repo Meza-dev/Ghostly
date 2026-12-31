@@ -94,16 +94,19 @@ export function readPlan(raw: unknown, screen: Screen): { plan: Plan } | { error
 
 const quoted = (list: string[], max: number) => list.slice(0, max).map((t) => `"${t.slice(0, 160)}"`).join(", ");
 
-export function describeStep(step: CoreStep, secret = false): string {
+/** Un campo que no se encontró podría ser una contraseña: ante la duda, su valor no se muestra. */
+export const hidesValue = (r: StepResult): boolean => ("secret" in r.step && r.step.secret === true) || (r.control ? r.control.secret === true : r.step.do === "fill");
+
+export function describeStep(step: CoreStep, hide = false): string {
   if (step.do === "press") return `tecla ${step.key}`;
   if (step.do === "open") return `abrir ${step.path}`;
   const where = step.target.row ? ` (fila "${step.target.row}")` : "";
   const verb = { click: "clic en", check: "marcar", uncheck: "desmarcar", fill: "completar", choose: "elegir en" }[step.do];
-  return `${verb} "${step.target.name}"${where}${"value" in step ? ` = "${secret ? "[oculto]" : step.value}"` : ""}`;
+  return `${verb} "${step.target.name}"${where}${"value" in step ? ` = "${hide || step.secret ? "[oculto]" : step.value}"` : ""}`;
 }
 
 export function describeResult(r: StepResult): string {
-  const bits = [describeStep(r.step, r.control?.secret)];
+  const bits = [describeStep(r.step, hidesValue(r))];
   bits.push(r.status === "done" ? "hecho" : `NO SE HIZO: ${r.detail}`);
   for (const s of r.sent) bits.push(`envió ${s.method} ${new URL(s.url).pathname} (respuesta ${s.status ?? "sin respuesta"})`);
   if (r.dialog) bits.push(`el navegador preguntó "${r.dialog}" y se aceptó`);

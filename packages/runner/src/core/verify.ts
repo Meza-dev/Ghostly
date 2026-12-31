@@ -197,14 +197,16 @@ export function sentValues(results: StepResult[]): SentValue[] {
   let group = 0;
   for (const r of results) {
     const { step, control } = r;
-    if (r.before.controls.some((c) => c.secret)) {
+    if (("secret" in step && step.secret) || r.before.controls.some((c) => c.secret)) {
       open = [];
       continue;
     }
     if (control && r.status === "done") {
       const entry = (value: string, previous: string) => {
-        open = open.filter((o) => o.field !== control.name);
-        open.push({ field: control.name, value, previous, group, delivered: false, option: step.do !== "fill" });
+        // Si se completa dos veces, el valor anterior es el que traía el formulario, no el primer intento.
+        const typed = open.find((o) => o.field === control.name);
+        open = open.filter((o) => o !== typed);
+        open.push({ field: control.name, value, previous: typed?.previous ?? previous, group, delivered: false, option: step.do !== "fill" });
       };
       // Un campo que cambia la lista mientras se escribe es un buscador, no un dato.
       const filters = step.do === "fill" && JSON.stringify(r.before.lists) !== JSON.stringify(r.after.lists);
@@ -231,6 +233,24 @@ const columnFor = (columns: string[], field: string): number => {
   const f = plain(field);
   return columns.findIndex((c) => plain(c) !== "" && (` ${f} `.includes(` ${plain(c)} `) || ` ${plain(c)} `.includes(` ${f} `)));
 };
+
+/**
+ * Se volvió a guardar lo que ya había. Un valor precargado no alcanza: puede ser
+ * el valor por defecto de un formulario nuevo. Tiene que haber un registro que ya
+ * muestre cada valor en su columna, y el formulario tiene que haberlo abierto a él.
+ */
+export function savedAlready(results: StepResult[], sent: SentValue[], after: View[]): boolean {
+  if (sent.length === 0 || results.some((r) => r.status !== "done")) return false;
+  if (!sent.every((s) => plain(s.value) !== "" && plain(s.value) === plain(s.previous))) return false;
+  const loaded = new Set(results.flatMap((r) => r.before.controls.filter((c) => c.kind === "field" && c.value).map((c) => plain(c.value ?? ""))));
+  return after.some((v) => v.lists.some((l) => l.rows.some((row) => {
+    const id = first(row);
+    return id !== undefined && loaded.has(plain(id)) && sent.every((s) => {
+      const at = columnFor(l.columns, s.field);
+      return at >= 0 && shows(row[at] ?? "", s.value);
+    });
+  })));
+}
 
 /** Cada valor enviado tiene que verse en los datos que cambiaron. */
 export function checkValues(sent: SentValue[], changes: Change[], after: View[]): ValueCheck[] {

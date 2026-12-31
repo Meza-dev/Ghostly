@@ -9,10 +9,10 @@ import type { Step } from "../schema.js";
 import type { StepOutcome } from "../run.js";
 import { Actor, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
 import { sameSite } from "./network.js";
-import { buildPlannerPrompt, buildReviewerPrompt, describeStep, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
+import { buildPlannerPrompt, buildReviewerPrompt, describeStep, hidesValue, PLANNER_SYSTEM_PROMPT, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, type Control, type Screen } from "./screen.js";
-import { checkExpectations, checkValues, describeChange, diffViews, readView, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, checkValues, describeChange, diffViews, readView, savedAlready, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -45,6 +45,7 @@ function controlFor(step: CoreStep, screen: Screen): Control | undefined {
 }
 /** Un campo que todavía no se ve podría ser una contraseña: hasta saberlo, su valor no se informa. */
 const hides = (step: CoreStep, screen: Screen): boolean => {
+  if ("secret" in step && step.secret) return true;
   const control = controlFor(step, screen);
   return control ? control.secret === true : step.do === "fill";
 };
@@ -182,21 +183,21 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         await actor.page.screenshot({ path: screenshotPath, fullPage: true }).catch(() => (screenshotPath = undefined));
       }
       const ok = result.status === "done";
-      const shown = toStep(step, result.control);
+      const shown = toStep(step, result.control, hidesValue(result));
       outcomes.push({ index, action: shown.action, ok, ...(ok ? {} : { error: result.detail }), ...(screenshotPath ? { screenshotPath } : {}) });
-      const description = describeStep(step, result.control?.secret);
+      const description = describeStep(step, hidesValue(result));
       emit(ok ? "step_success" : "step_failure", { step: shown, description, ...(ok ? {} : { error: result.detail, status: result.status }), ...(screenshotPath ? { screenshotPath } : {}) }, index);
       return result;
     };
 
     const attemptOf = (r: StepResult) => JSON.stringify([r.step, r.before.controls.map((c) => [c.name, c.value])]);
     const explain = (r: StepResult) =>
-      `El paso "${describeStep(r.step, r.control?.secret)}" no funcionó: ${r.detail}.${r.appeared.length > 0 ? ` La pantalla mostró: ${r.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
+      `El paso "${describeStep(r.step, hidesValue(r))}" no funcionó: ${r.detail}.${r.appeared.length > 0 ? ` La pantalla mostró: ${r.appeared.slice(0, 4).join(" / ")}.` : ""} Los pasos siguientes no se hicieron. Seguí desde la pantalla actual.`;
 
     /** Repite la corrida guardada. Si un paso ya no se puede hacer, devuelve ese paso. */
     const repeat = async (saved: Recipe): Promise<StepResult | undefined> => {
       const steps = saved.steps.map((s) => toCoreStep(goal, s));
-      emit("plan_chunk", { steps: steps.map((s, i) => ({ ...toStep(s, undefined, "at" in (saved.steps[i] ?? {})), description: describeStep(s, "at" in (saved.steps[i] ?? {})) })), hasMore: false, reason: "Se repite una corrida aprobada, sin pedir otro plan.", replay: true });
+      emit("plan_chunk", { steps: steps.map((s) => ({ ...toStep(s, undefined, "secret" in s), description: describeStep(s) })), hasMore: false, reason: "Se repite una corrida aprobada, sin pedir otro plan.", replay: true });
       for (const step of steps) {
         const result = await execute(step);
         if (result.status !== "done") return result;
@@ -209,11 +210,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       let why = firstReason;
       if (opts.recipe && !replay) {
         replay = "partial";
+        // El objetivo es el mismo: lo que tiene que verse al final también, aunque haya que planear una parte.
+        expect = opts.recipe.expect;
         const trouble = await repeat(opts.recipe);
         if (trouble?.status === "app-error") throw new Stopped("app-error");
         if (!trouble) {
           replay = "complete";
-          expect = opts.recipe.expect;
           return "Se repitieron todos los pasos de una corrida aprobada antes.";
         }
         if (trouble.status === "rejected") refused.add(attemptOf(trouble));
@@ -257,9 +259,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     };
 
     const lookSteps = new Set<StepResult>();
+    let lastLook: StepResult[] = [];
     /** Hay datos que la lista no muestra: se abre el registro para verlos, sin poder enviar nada. Devuelve lo que se vio. */
     const lookFor = async (missing: ValueCheck[], changes: Change[]): Promise<Map<ValueCheck, string>> => {
       const found = new Map<ValueCheck, string>();
+      lastLook = [];
       const home = before.get(changes.find((c) => c.kind === "added" || c.kind === "modified")?.view ?? "")?.url;
       if (missing.length === 0 || !home) return found;
       const target = actor.page;
@@ -279,11 +283,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         for (const step of steps) {
           const result = await execute(step);
           lookSteps.add(result);
+          lastLook.push(result);
           if (result.status !== "done") break;
         }
         collect();
       };
-      lookSteps.clear();
       try {
         if (replay === "complete" && opts.recipe && opts.recipe.look.length > 0) await go(opts.recipe.look.map((s) => toCoreStep(goal, s)));
         const list = missing.map((v) => `"${v.field}" = "${v.value}"`).join(", ");
@@ -318,9 +322,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         checks.push(`MAL: ${text}`);
         problems.push({ text, app });
       };
-      const values = checkValues(sentValues(results.filter((r) => !lookSteps.has(r))), changes, after);
+      const mine = results.filter((r) => !lookSteps.has(r));
+      const values = checkValues(sentValues(mine), changes, after);
       // Se guardó lo mismo que ya había: que nada cambie es lo correcto.
-      const already = values.length > 0 && values.every((v) => shows(v.previous, v.value) && shows(v.value, v.previous));
+      const already = changes.length === 0 && savedAlready(mine, values, after);
       const shown = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered), changes);
       for (const v of values) {
         const opened = shown.get(v);
@@ -383,7 +388,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const last = results[results.length - 1];
         verdict = "fail-app-bug";
         stopReason = "app-blocking-error";
-        reason = `${last?.detail ?? "La app falló"} al ${describeStep(last?.step as CoreStep, last?.control?.secret)}.`;
+        reason = `${last?.detail ?? "La app falló"} al ${last ? describeStep(last.step, hidesValue(last)) : "abrir la app"}.`;
         break;
       }
       const facts = await verify();
@@ -403,7 +408,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       verdict = final ? byAi[final.verdict] : "inconclusive";
       // Aprobar exige que el código y la IA coincidan.
       if (verdict === "success" && facts.problems.length > 0) verdict = facts.problems.some((p) => p.app) ? "fail-app-bug" : "inconclusive";
-      if (verdict === "success") recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, results.filter((r) => lookSteps.has(r)));
+      if (verdict === "success") recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook);
       break;
     }
   } catch (error) {
