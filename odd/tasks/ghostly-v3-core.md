@@ -292,3 +292,19 @@ Próximo paso: el usuario lo prueba en su computadora. Antes de `main`: revisió
 - Límite: el MCP no se midió en Kanboard. Comparte la comparación de datos, así que se espera la misma falla.
 
 Próximo paso, a decidir por el usuario: que la clave de pantalla tenga en cuenta los parámetros que la identifican (no los de página, orden o búsqueda), repetir todo y medir con otra app sin ver. Kanboard ya no sirve como reservada.
+
+### L14. Parámetros de la dirección, y tres apps más a ciegas (2027-01-01)
+- Pedido del usuario: "dale, arreglalo y volvé a medir" (los parámetros después de `?`, medir todo de nuevo con el MCP, y otra app sin ver). Parámetros: `09cc39c`.
+- Primera medición de cada app, sin haber visto sus pantallas. Después de eso la app ya es conocida: sus números posteriores no cuentan como a ciegas.
+
+| App | Hechas | Hechas y aprobadas | Imposibles aprobadas |
+|---|---|---|---|
+| Grocy | 9 de 23 | 6 de 23 | 0 de 9 |
+| Directus (`19cfb08`) | 0 de 3, se cortó: no leía sus tablas | 0 | sin medir |
+| django-helpdesk (código `d4492a0`) | 17 de 20 | 15 de 20 | 0 de 11 |
+
+- En django-helpdesk se corrigió después un error del examen: la app completa sola el correo del solicitante y el resultado esperado no lo tenía. Sin esa corrección serían 14 hechas. Las tareas y las roturas no se tocaron.
+- Una sola corrida por app: el número puede variar.
+- Arreglos generales, con prueba cada uno: reabrir lo editado y comparar todos los campos, tablas y paneles sin caja propia, datos mostrados en un botón, casillas dibujadas (un solo clic), el botón que guarda cuando otro se le parece.
+- Falsas aprobaciones encontradas al repetir con `7e3ecd6`, corregidas en `85ae4b2`: `bug-h-close-reopens` (el historial decía "pasó a Closed" y el ticket seguía Open) y `bug-d-author-unlinked` (la ficha releída no había cargado).
+- Límite: lo que la app no muestra junto al registro queda "no concluyente", aunque esté bien hecho.
