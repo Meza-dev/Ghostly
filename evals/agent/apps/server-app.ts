@@ -34,6 +34,8 @@ export async function startServerApp(opts: {
   /** Address of the API and how to sign in. Called until it works: that is when the app is ready. */
   api: string;
   signIn: (origin: string) => Promise<string>;
+  /** Header that carries the key, when it is not "authorization". */
+  keyHeader?: string;
   damage?: Damage;
   prepare?: (dir: string, port: number, base: string) => void;
 }) {
@@ -45,7 +47,7 @@ export async function startServerApp(opts: {
   const api: Api = async (method, path, body) => {
     if (method === "MERGE") return api("POST", path, { ...(await api("GET", path)), ...(body as object) });
     const res = await fetch(`${origin}${opts.api}${path}`, {
-      method, signal: AbortSignal.timeout(10_000), headers: { authorization: auth, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
+      method, signal: AbortSignal.timeout(10_000), headers: { [opts.keyHeader ?? "authorization"]: auth, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const text = await res.text();
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${text.slice(0, 200)}`);
