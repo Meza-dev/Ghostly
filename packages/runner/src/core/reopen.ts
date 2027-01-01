@@ -68,7 +68,10 @@ export function rowAfter(edited: Edited, screen: Screen): string | undefined {
   if (exact.length > 0) return exact.length === 1 ? exact[0] : undefined;
   const swapped = edited.fields.filter((f) => f.typed && f.was && shows(edited.row as string, f.was));
   const now = rows.filter((r) => swapped.length > 0 && swapped.every((f) => shows(r, f.typed as string)));
-  return now.length === 1 ? now[0] : undefined;
+  // Un número se repite en otras filas: gana la que conserva más palabras de la de antes, si es una sola.
+  const words = new Set(old.split(/[\s|]+/).filter(Boolean));
+  const ranked = now.map((r) => ({ r, kept: new Set(plain(r).split(/[\s|]+/).filter((w) => words.has(w))).size })).sort((a, b) => b.kept - a.kept);
+  return ranked[0] && ranked[0].kept > (ranked[1]?.kept ?? -1) ? ranked[0].r : undefined;
 }
 
 export type Reopened = { from: string[]; to: string[]; columns: string[]; lost: Array<{ name: string; was: string; now: string }> };

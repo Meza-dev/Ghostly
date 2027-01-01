@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, sentValues, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, sentValues, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type Expectation, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -223,6 +223,15 @@ describe("extras", () => {
     expect(extras(twice, [], again, [], asked).repeated).toEqual([]);
     expect(extras(twice, [], [], [], asked).repeated).toEqual([]);
   });
+  it("avisa si se creó otro registro con el nombre de uno que ya estaba, salvo que se esperara agregarlo", () => {
+    const twin = view([hammer, tape, ["Tape", "", "0"]]);
+    const made = diffViews(view([hammer, tape]), twin);
+    const again = (...expect: Expectation[]) => extras(made, [twin], sent({ Name: "Tape" }), [], asked, expect).again;
+    expect(again({ kind: "modified", values: ["Hammer", "Tape"] })).toEqual(["Tape"]);
+    expect(again({ kind: "added", values: ["Tape"] })).toEqual([]);
+    const other = view([hammer, tape, pipe]);
+    expect(extras(diffViews(view([hammer, tape]), other), [other], sent({ Name: "Pipe" }), [], asked, [{ kind: "modified", values: ["Hammer"] }]).again).toEqual([]);
+  });
   it("no toma como repetida la misma fila en dos listas de la pantalla", () => {
     const two = (...rows: string[][]) => view([], { lists: [{ columns: ["Name", "Price", "Stock"], rows }, { columns: ["Name", "Price", "Stock"], rows }] });
     expect(extras(diffViews(two(hammer), two(hammer, pipe)), [], sent({ Name: "Pipe" }), [], asked).repeated).toEqual([]);
@@ -238,6 +247,12 @@ describe("extras", () => {
     const touched = [clicked("Tape | $6.25 | 120")];
     const none = view([], { lists: [], text: ["404 Not Found"] });
     expect(extras(diffViews(view([hammer, tape]), none), [none], [], touched, asked).alsoGone).toEqual([]);
+    // Queda uno solo y la app lo dibuja de otra forma: la lista que quedó es otra, pero su nombre sigue a la vista.
+    const alone = view([["5", "Stock"]], { names: ["#1", "Hammer"] });
+    const numbered = ["#1 Hammer", "$12.50", "85"];
+    expect(extras(diffViews(view([numbered, tape]), alone), [alone], [], touched, asked).alsoGone).toEqual([]);
+    const without = view([["5", "Stock"]], { names: ["#3"] });
+    expect(extras(diffViews(view([numbered, tape]), without), [without], [], touched, asked).alsoGone).toEqual(["#1 Hammer"]);
     const half = view([pipe], { partial: true });
     expect(extras(diffViews(view([hammer, tape, pipe]), half), [half], [], touched, asked).alsoGone).toEqual([]);
   });

@@ -1,7 +1,7 @@
 import type { ElementHandle, Page } from "playwright";
 import type { Step } from "../schema.js";
 import { NetworkWatch, settle, type Exchange } from "./network.js";
-import { findControl, plain, readScreen, targetOf, type Control, type Screen, type Target } from "./screen.js";
+import { findControl, newControls, plain, readScreen, targetOf, type Control, type Screen, type Target } from "./screen.js";
 
 export type CoreStep =
   | { do: "click" | "check" | "uncheck" | "hover"; target: Target }
@@ -68,7 +68,17 @@ async function type(page: Page, element: ElementHandle<Element>, control: Contro
 
 /** Muchas casillas son un dibujo sobre una casilla real escondida: si no se puede apretar, se aprieta su etiqueta, como haría una persona. */
 async function press(element: ElementHandle<Element>, kind: Control["kind"] | undefined, timeout: number): Promise<void> {
-  if (kind !== "check" && kind !== "radio") return element.click({ timeout });
+  if (kind !== "check" && kind !== "radio") {
+    return element.click({ timeout }).catch(async (error: Error) => {
+      // El campo de una lista desplegable suele no recibir el clic: lo recibe la caja que lo contiene, que es lo que ve la persona.
+      const inBox = /intercepts pointer events/.test(error.message) && (await element.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return Boolean((el.getRootNode() as Document).elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2)?.contains(el));
+      }));
+      if (!inBox) throw error;
+      await element.click({ timeout, force: true });
+    });
+  }
   try {
     await element.click({ timeout: 1_500 });
   } catch (error) {
@@ -76,6 +86,20 @@ async function press(element: ElementHandle<Element>, kind: Control["kind"] | un
     if (!label) throw error;
     await label.click({ timeout });
   }
+}
+
+/** Un campo que no se escribe: al apretarlo se abre una lista. Elige la opción que se llama igual; si no está, dice cuáles hay. */
+async function pick(page: Page, watch: NetworkWatch, element: ElementHandle<Element>, control: Control, value: string, timeout: number): Promise<string | undefined> {
+  const { screen: closed } = await readScreen(page);
+  await press(element, control.kind, timeout);
+  await settle(page, watch);
+  const { screen, elementOf } = await readScreen(page);
+  const fresh = newControls(closed, screen);
+  const options = screen.controls.filter((c) => fresh.has(c.id) && (c.kind === "button" || c.kind === "link"));
+  const same = options.filter((c) => plain(c.name) === plain(value));
+  if (same.length !== 1) return `"${control.place ?? control.name}" no se escribe: se elige de una lista. ${options.length > 0 ? `Se abrió y ofrece: ${options.slice(0, 20).map((c) => `"${c.name}"`).join(", ")}` : "Se apretó; mirá qué se abrió"}`;
+  await press(await elementOf(same[0] as Control), undefined, timeout);
+  return undefined;
 }
 
 /** Los campos por los que el navegador no dejó enviar el formulario: lo avisa en un globo que no está en la página. */
@@ -293,7 +317,10 @@ export class Actor {
         const act = async (): Promise<void> => {
           if (step.do === "click") await press(element, found.control.kind, timeout);
           else if (step.do === "hover") await element.hover({ timeout });
-          else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
+          else if (step.do === "fill" && (await element.evaluate((el) => el.tagName === "INPUT" && (el as HTMLInputElement).readOnly).catch(() => false))) {
+            const trouble = await pick(this.page, this.watch, element, found.control, step.value, timeout);
+            if (trouble) failure = { status: "unusable", detail: trouble };
+          } else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
           else if (step.do === "choose") {
             // El valor interno de una opción también sirve en un plan escrito; se informa el texto que ve la persona.
             if (step.target.selector) {

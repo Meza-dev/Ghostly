@@ -209,8 +209,8 @@ export function describeChange(c: Change): string {
  * Lo que la app hizo de más y se puede contar: registros iguales que se enviaron una sola vez, y filas que se
  * fueron junto con la que se tocó. Las filas de una misma lista comparten el mismo objeto `columns`.
  */
-export function extras(changes: Change[], after: View[], sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): { repeated: string[]; alsoGone: string[] } {
-  const rows = (kind: "added" | "removed") => changes.flatMap((c) => (c.kind === kind ? [{ list: c.columns, row: c.row, text: rowText(c.row), name: first(c.row) ?? "" }] : []));
+export function extras(changes: Change[], after: View[], sent: SentValue[], results: StepResult[], asked: (name: string) => boolean, expect: Expectation[] = []): { repeated: string[]; alsoGone: string[]; again: string[] } {
+  const rows = (kind: "added" | "removed") => changes.flatMap((c) => (c.kind === kind ? [{ view: c.view, list: c.columns, row: c.row, text: rowText(c.row), name: first(c.row) ?? "" }] : []));
   const repeated = new Set<string>();
   const added = rows("added");
   for (const r of added) {
@@ -223,8 +223,19 @@ export function extras(changes: Change[], after: View[], sent: SentValue[], resu
   // Si la lista ya no está (la página se borró, o quedó una sola fila y no se lee como lista) no se puede saber qué se fue.
   const still = new Set(after.flatMap((v) => (v.partial ? [] : v.lists.map((l) => l.columns))));
   const removed = rows("removed").filter((r) => still.has(r.list));
-  const alsoGone = removed.filter((r) => !touched(r.name) && !asked(r.name) && removed.some((x) => x.list === r.list && touched(x.name))).map((r) => r.name);
-  return { repeated: [...repeated], alsoGone: [...new Set(alsoGone)] };
+  // Con un solo registro, algunas apps dibujan la lista de otra forma: su nombre sigue a la vista, entero o en partes ("#1", "Website").
+  const pieces = new Map(after.map((v) => [v.key, new Set([...v.text, ...(v.names ?? []), ...(v.headings ?? []), ...v.lists.flatMap((l) => l.rows.flat())].map(plain))]));
+  const visible = (r: { view: string; name: string }) => [[r.name], r.name.split(/\s+/)].some((parts) => parts.every((p) => pieces.get(r.view)?.has(plain(p))));
+  const alsoGone = removed.filter((r) => !touched(r.name) && !visible(r) && !asked(r.name) && removed.some((x) => x.list === r.list && touched(x.name))).map((r) => r.name);
+  // Cargó algo que ya existía con ese nombre, y lo que se esperaba no era agregarlo: se hizo otro en vez de usar el que estaba.
+  const typed = sent.filter((s) => s.delivered && !s.mark && /\p{L}{3}/u.test(s.value)).map((s) => s.value);
+  const again = expect.length === 0 ? [] : added.flatMap((r) => {
+    const list = after.flatMap((v) => v.lists).find((l) => l.columns === r.list);
+    const others = (list?.rows ?? []).filter((x) => !added.some((a) => a.list === r.list && a.text === rowText(x)));
+    const same = (row: string[], v: string) => row.some((c) => plain(c) === plain(v));
+    return typed.filter((v) => same(r.row, v) && others.some((o) => same(o, v)) && !expect.some((e) => e.kind === "added" && e.values.some((x) => shows(x, v) || shows(v, x))));
+  });
+  return { repeated: [...repeated], alsoGone: [...new Set(alsoGone)], again: [...new Set(again)] };
 }
 
 /** Los números que se leen en un texto, en formato 1,234.50 o 1.234,50. */

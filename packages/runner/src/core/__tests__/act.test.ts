@@ -95,6 +95,16 @@ describe("Actor", () => {
     expect(await quiet.perform(click("Save"))).toMatchObject({ status: "rejected" });
     expect(await a.perform(click("Help"))).toMatchObject({ status: "done", appeared: ["Tip"] });
   });
+  it("elige de una lista cuando el campo no se escribe, aunque el clic lo reciba su caja; si no está la opción, dice cuáles hay", async () => {
+    const markup = `<label>Genre</label><div onclick="list.hidden=false" style="cursor:pointer;width:200px"><input id="g" aria-label="Genre" readonly value="Essay" style="pointer-events:none"></div><div id="list" hidden>${["Novel", "Poetry"].map((v) => `<button onclick="g.value='${v}';list.hidden=true">${v}</button>`).join("")}</div>`;
+    const a = await open(markup);
+    const chosen = await a.perform({ do: "fill", target: { name: "Genre" }, value: "Novel" });
+    expect(chosen).toMatchObject({ status: "done" });
+    expect(chosen.after.controls.find((c) => c.name === "Genre")?.value).toBe("Novel");
+    const other = await (await open(markup)).perform({ do: "fill", target: { name: "Genre" }, value: "Drama" });
+    expect(other.status).toBe("unusable");
+    expect(other.detail).toContain('"Novel", "Poetry"');
+  });
   it("escribe con teclado: ve las sugerencias que aparecen al soltar la tecla, y deja el valor completo en cualquier campo", async () => {
     const a = await open(`<label>Label <input id="q" onkeyup="out.innerHTML='<button>urgent (existing)</button>'"></label><div id="out"></div>`);
     const typed = await a.perform({ do: "fill", target: { name: "Label" }, value: "urgent" });

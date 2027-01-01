@@ -63,8 +63,10 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   };
   const tag = (el: Element) => el.tagName.toLowerCase();
   const role = (el: Element) => (el.getAttribute("role") ?? "").toLowerCase();
-  const visible = (el: Element) => {
+  const visible = (el: Element): boolean => {
     const box = el.getBoundingClientRect();
+    // `display: contents` no dibuja una caja propia: se ve si se ve algo de adentro.
+    if (box.width === 0 && box.height === 0 && getComputedStyle(el).display === "contents") return kids(el).some(visible);
     if (box.width === 0 || box.height === 0) return false;
     return el.checkVisibility({ opacityProperty: true, visibilityProperty: true } as CheckVisibilityOptions);
   };
@@ -145,11 +147,26 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const use = el.querySelector("use");
     const link = (use?.getAttribute("href") ?? use?.getAttribute("xlink:href") ?? "").split("#")[1];
     const styles = /^(solid|regular|light|thin|brands|duotone|fw|lg|sm|xs|xl|spin|pulse|stack|inverse|border|\d.*)$/;
+    const given = clean(el.querySelector("[data-icon]")?.getAttribute("data-icon"), 40);
     const classes = [el, ...Array.from(el.querySelectorAll("i, span, svg"))].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/));
     const found = classes.map((c) => /^(?:fa|bi|mdi|ti|ri|la|icon|glyphicon|lucide|octicon)-(.+)$/.exec(c)?.[1]).find((n) => n && !styles.test(n));
-    const name = clean((link || found || "").replace(/[-_]+/g, " "), 40);
+    const name = clean((link || given || found || "").replace(/[-_]+/g, " "), 40);
     return name && `icono ${name}`;
   };
+  /** Una clave inventada por el programa ("tsCZAPsME-xrzTExe3dwe") no es un nombre: cambia en cada carga. */
+  const isKey = (s: string) => /^[\w-]{12,}$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s);
+  /** El único campo de su recuadro, con un título arriba que no está enlazado a él: se lo nombra como lo lee una persona. */
+  const titleOf = (el: Element): string => {
+    for (let e: Element | null = el, i = 0; e && i < 8; e = parentOf(e), i += 1) {
+      const inside = e;
+      if (all.some((o) => o !== el && isInput(o) && visible(o) && holds(inside, o))) return "";
+      const before = e.previousElementSibling;
+      const text = before && visible(before) && !holdsInput(before) ? clean((before as HTMLElement).innerText, 90) : "";
+      if (text) return text.length <= 60 ? text : "";
+    }
+    return "";
+  };
+  const holdsInput = (el: Element): boolean => isInput(el) || kids(el).some(holdsInput);
   const nameOf = (el: Element, kind: RawControl["kind"]): string => {
     const root = el.getRootNode() as Document | ShadowRoot;
     const by = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => clean(root.getElementById?.(id)?.textContent)).join(" ");
@@ -164,16 +181,30 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const alt = clean(picture?.getAttribute("alt") || picture?.getAttribute("aria-label") || picture?.textContent);
       if (alt) return alt;
     }
-    const tip = ["title", "data-original-title", "data-bs-original-title", "data-tooltip", "data-tippy-content"].map((a) => clean(el.getAttribute(a))).find(Boolean);
+    const tip = ["title", "data-original-title", "data-bs-original-title", "data-tooltip", "data-tippy-content"].map((a) => clean(el.getAttribute(a))).find((t) => t && !isKey(t));
     const hint = tip || clean(el.getAttribute("placeholder"));
     if (hint) return hint;
+    // El dibujo de un botón dice lo que hace; el texto de al lado puede ser de otra cosa ("3 Items" +).
+    const icon = kind === "button" || kind === "link" ? iconOf(el) : "";
+    if (icon) return icon;
     // Sin etiqueta: el texto que tiene justo antes, como lo leería una persona.
     for (let e: Element | null = el, i = 0; e && i < 3; e = parentOf(e), i += 1) {
       const before = e.previousElementSibling;
       const text = before && !holdsControl(before) && !isControl(before) ? ownText(before, isControl) : "";
       if (text) return clean(text, 80);
     }
-    return clean(el.getAttribute("name") || el.id || el.getAttribute("data-testid")).replace(/[-_]+/g, " ") || (kind === "button" || kind === "link" ? iconOf(el) : "") || "(sin nombre)";
+    // Una casilla suelta lleva su texto al lado, a la derecha. La de una fila marca la fila, no el primer dato.
+    if ((kind === "check" || kind === "radio") && !up(el, (e) => rowOf.has(e))) {
+      for (let e: Element | null = el, i = 0; e && i < 3; e = parentOf(e), i += 1) {
+        const next = e.nextElementSibling;
+        const text = next && visible(next) && !holdsInput(next) ? clean((next as HTMLElement).innerText, 80) : "";
+        if (text) return text;
+      }
+    }
+    const title = isInput(el) ? titleOf(el) : "";
+    if (title) return title;
+    const id = [el.getAttribute("name"), el.id, el.getAttribute("data-testid")].map((v) => clean(v)).find((v) => v && !isKey(v));
+    return (id ?? "").replace(/[-_]+/g, " ") || "(sin nombre)";
   };
 
   // --- Listas: tablas y grupos que se repiten --------------------------------
@@ -183,7 +214,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   let rowId = 0;
   const secret = (el: Element) => (el as HTMLInputElement).type === "password";
   const inputValue = (el: Element): string => {
-    if (kinds.get(el) === "check" || kinds.get(el) === "radio") return (el as HTMLInputElement).checked || el.getAttribute("aria-checked") === "true" ? "[x]" : "[ ]";
+    if (kinds.get(el) === "check" || kinds.get(el) === "radio") return (el as HTMLInputElement).checked || ["aria-checked", "aria-pressed"].some((a) => el.getAttribute(a) === "true") ? "[x]" : "[ ]";
     if (secret(el)) return "";
     if (tag(el) === "select") return Array.from((el as HTMLSelectElement).selectedOptions).map((o) => clean(o.textContent)).join(", ");
     return clean((el as HTMLInputElement).value ?? el.textContent);
@@ -234,7 +265,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const readTable = (table: Element) => {
     const rows = all.filter((e) => (tag(e) === "tr" || role(e) === "row") && up(e, isTable) === table && visible(e));
     const cellsOf = (r: Element) => all.filter((e) => (["td", "th"].includes(tag(e)) || /cell|header/.test(role(e))) && up(e, (x) => x === r || rows.includes(x)) === r && e !== r);
-    const isHead = (r: Element) => cellsOf(r).length > 0 && cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader");
+    const isHead = (r: Element) => cellsOf(r).length > 0 && (tag(parentOf(r) ?? r) === "thead" || cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader"));
     const head = rows.find(isHead);
     // Una sola celda a todo el ancho, sin nada para usar, es un título de grupo o un aviso ("No hay datos"), no un registro.
     const wide = (r: Element) => cellsOf(r).length === 1 && ((cellsOf(r)[0] as HTMLTableCellElement).colSpan ?? 1) > 1 && !holdsControl(r);
@@ -278,6 +309,14 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     for (const k of parts) if (!inList.has(k)) seek(k);
   };
   seek(document.body);
+  // Una fila que se abre con un clic, aunque adentro tenga otros controles: se ofrece su primer dato, que no es ninguno de ellos.
+  const opens = new Set<Element>();
+  for (const el of rowOf.keys()) {
+    // Se nota por la manito o porque se llega a ella con el teclado.
+    if (isControl(el) || !(pointer(el) || el.getAttribute("tabindex") === "0") || (parentOf(el) && pointer(parentOf(el) as Element))) continue;
+    const cell = kids(el).find((k) => visible(k) && !isControl(k) && !holdsControl(k) && ownText(k, () => false));
+    if (cell && !kids(el).some((k) => kinds.get(k) === "link" || all.some((e) => kinds.get(e) === "link" && holds(k, e)))) opens.add(cell);
+  }
 
   // --- Qué se puede usar: lo que no está tapado --------------------------------
   const vw = window.innerWidth;
@@ -356,7 +395,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const controls: RawControl[] = [];
   let hidden = 0;
   for (const el of all) {
-    const kind = kinds.get(el);
+    const kind = kinds.get(el) ?? (opens.has(el) ? "link" : undefined);
     if (!kind) continue;
     if (!usable(el)) {
       if (visible(el)) hidden += 1;
@@ -364,7 +403,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     }
     const item = up(el, (e) => rowOf.has(e));
     const row = item ? rowOf.get(item) : undefined;
-    const place = placeOf(el);
+    // "Elegí una opción..." se repite en todos los campos: el título dice cuál es.
+    const place = placeOf(el) || (isInput(el) && kind === "field" && (el as HTMLInputElement).readOnly ? titleOf(el) : undefined);
     const input = el as HTMLInputElement;
     const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-test") ?? el.getAttribute("data-cy") ?? undefined;
     const control: RawControl = { elementIndex: elements.push(el) - 1, kind, name: nameOf(el, kind) };

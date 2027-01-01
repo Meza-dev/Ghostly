@@ -83,6 +83,31 @@ describe("readScreen", () => {
     expect(names(await show(menu(120)))).toEqual(["link:Top", "link:Bottom"]);
     expect(names(await show(menu(40)))).toEqual(["link:Top"]);
   });
+  it("lee una tabla dentro de un contenedor sin caja propia, y ofrece abrir la fila que se abre con un clic", async () => {
+    const row = (name: string) => `<tr style="cursor:pointer"><td><button role="checkbox" aria-pressed="${name === "Ana"}"></button></td><td>${name}</td><td>Chile</td></tr>`;
+    const s = await show(`<div style="display:contents"><table><tr><th></th><th>Name</th><th>Country</th></tr>${row("Ana")}${row("Luis")}</table></div>`);
+    expect(s.lists[0]?.rows.map((r) => r.cells.filter((c) => c && !c.startsWith("[")))).toEqual([["Ana", "Chile"], ["Luis", "Chile"]]);
+    expect(s.controls.filter((c) => c.kind === "link").map((c) => c.name)).toEqual(["Ana", "Luis"]);
+    expect(s.controls.filter((c) => c.kind === "check").map((c) => c.checked)).toEqual([true, false]);
+    const keyed = await show(`<table><thead><tr><th>Name</th><td><button>Add</button></td></tr></thead><tbody><tr tabindex="0"><td>Ana</td><td><button>x</button></td></tr></tbody></table>`);
+    expect(keyed.lists.map((l) => [l.columns[0], l.rows.length])).toEqual([["Name", 1]]);
+    expect(names(keyed)).toContain("link:Ana");
+    const linked = await show(`<table>${["Ana", "Luis"].map((n) => `<tr style="cursor:pointer"><td>1</td><td><a href="/x">${n}</a></td></tr>`).join("")}</table>`);
+    expect(names(linked)).toEqual(["link:Ana", "link:Luis"]);
+  });
+  it("nombra una casilla suelta por el texto de su derecha, pero no la de una fila", async () => {
+    const s = await show(`<div><div><button role="checkbox" style="width:20px;height:20px"></button><button>In Print</button></div><div><textarea></textarea></div></div><table>${["Ana", "Luis"].map((n) => `<tr><td><button role="checkbox" style="width:20px;height:20px"></button></td><td>${n}</td></tr>`).join("")}</table>`);
+    expect(s.controls.filter((c) => c.kind === "check").map((c) => c.name)).toEqual(["In Print", "(sin nombre)", "(sin nombre)"]);
+  });
+  it("nombra un campo por el título de su recuadro y un ícono por su dibujo, nunca por una clave inventada", async () => {
+    const field = (title: string, input: string) => `<div><div><button>${title}</button></div><div><div><div>${input}</div></div></div></div>`;
+    const s = await show(field("Pages", "<input>") + field("Genre", `<input readonly placeholder="Select an item...">`) + `<button data-tooltip="tsCZAPsME-xrzTExe3dwe"><i data-icon="check">x</i></button><button data-tooltip="tsCZAPsME-xrzTExe3dwe" style="width:20px;height:20px"><i data-icon="check"></i></button>`);
+    const fields = s.controls.filter((c) => c.kind === "field");
+    expect(fields.map((c) => c.name)).toEqual(["Pages", "Select an item..."]);
+    expect(fields[1]?.place).toBe("Genre");
+    expect(s.controls.at(-1)?.name).toBe("icono check");
+    expect(names(await show(`<div><span>3 Items</span><a href="/new" style="display:inline-block;width:20px;height:20px"><i data-icon="add"></i></a></div>`))).toEqual(["link:icono add"]);
+  });
   it("ofrece lo que pasa por debajo de una barra pegada al borde, pero no lo que tapa otra cosa", async () => {
     const s = await show(`<div style="height:650px"></div><button style="display:block;height:40px">Under bar</button><div style="height:900px"></div><div style="position:fixed;bottom:0;left:0;width:100%;height:80px;background:#ccc"><button>Save</button></div>`);
     expect(names(s)).toEqual(["button:Under bar", "button:Save"]);

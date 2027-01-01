@@ -27,7 +27,7 @@ const collection = (name, fields, show) => api("POST", "/collections", { collect
 await collection("authors", [text("name", true), text("country")], "name");
 await collection("books", [
   text("title", true), long("summary"), { field: "pages", type: "integer", meta: { interface: "input" }, schema: {} },
-  { field: "in_print", type: "boolean", meta: { interface: "boolean" }, schema: { default_value: true } },
+  { field: "in_print", type: "boolean", meta: { interface: "boolean", special: ["cast-boolean"] }, schema: { default_value: true } },
   { field: "genre", type: "string", meta: { interface: "select-dropdown", options: { choices: ["Novel", "Poetry", "Essay"].map((v) => ({ text: v, value: v.toLowerCase() })) } }, schema: {} },
   { field: "author", type: "integer", meta: { interface: "select-dropdown-m2o", display: "related-values", special: ["m2o"] }, schema: {} },
 ], "title");

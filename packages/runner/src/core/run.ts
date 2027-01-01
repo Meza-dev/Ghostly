@@ -321,6 +321,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (next.expect.length > 0) expect = next.expect;
         emit("plan_chunk", { steps: next.steps.map((s) => ({ ...toStep(s, controlFor(s, screen), hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: next.more, reason: why });
         if (next.blocked) {
+          // La pantalla pudo terminar de cargar mientras la IA respondía: lo que dice ya no vale.
+          const now = await actor.look();
+          if (screenKey(now) !== screenKey(screen)) {
+            screen = now;
+            why = "La pantalla cambió mientras respondías: seguí con lo que falta.";
+            continue;
+          }
           blocked = next.blocked;
           return `La planificación dice que no se puede: ${next.blocked}`;
         }
@@ -579,7 +586,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (!expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v)))) bad(`"${name}" no quedó bien con un solo envío: quedó repetido o desapareció, y hubo que borrarlo o cargarlo otra vez`, true);
       }
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
-      const asked = (v: ValueCheck) => (v.mark ? plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
+      // "Crear otra" dice cómo seguir cargando, no es un dato del registro.
+      const asked = (v: ValueCheck) => (v.mark ? !/\b(another|otr[oa])\b/.test(plain(v.field)) && plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
       for (const { sent: s, heading } of stillOld(sent, pairs)) bad(`se envió "${s.field}" = "${s.value}" y, al recargar, el título sigue diciendo "${heading}"`, true);
       for (const value of lost) {
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
@@ -630,7 +638,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }
-      const more = extras(changes, after, sent, mine, (name) => inGoal(goal, name) || expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v))));
+      const more = extras(changes, after, sent, mine, (name) => inGoal(goal, name) || expect.some((e) => e.kind === "removed" && e.values.some((v) => shows(name, v))), expect);
+      for (const name of more.again) bad(`se creó otro "${name}", que ya existía, y el objetivo no pide agregarlo`, false);
       for (const text of more.repeated) bad(text, true);
       // Puede ser una consecuencia normal (las subtareas de lo que se borró): no se aprueba, pero tampoco se culpa a la app.
       for (const name of more.alsoGone) bad(`también se quitó "${name}", que el objetivo no nombra`, false);
