@@ -26,7 +26,10 @@ export type Change =
 /** Un valor que Ghostly escribió y la app aceptó. `delivered`: consta en el pedido que salió. */
 export type SentValue = { field: string; value: string; previous: string; group: number; delivered: boolean; by?: StepResult;
   /** Una casilla: se marcó o se desmarcó, no se escribió nada. */
-  mark?: boolean };
+  mark?: boolean;
+  /** La opción que estaba elegida y dejó de estarlo. */
+  instead?: string;
+  place?: string };
 export type ValueCheck = SentValue & {
   /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
   result: "found" | "different" | "not-shown" | "replaced";
@@ -63,6 +66,14 @@ function sameScreen(a: string, b: string): boolean {
   const [x, y] = [partsOf(a), partsOf(b)].sort((m, n) => m.params.length - n.params.length) as [ReturnType<typeof partsOf>, ReturnType<typeof partsOf>];
   return x.path === y.path && x.params.every((p) => y.params.includes(p));
 }
+
+/** La misma dirección volvió sin casi nada de lo que tenía: todavía no cargó, o el registro ya no existe. */
+export const isHollow = (from: View, to: View): boolean => {
+  const had = new Set([...(from.names ?? []), ...from.fields.map((f) => f.name)]);
+  const has = new Set([...(to.names ?? []), ...to.fields.map((f) => f.name)]);
+  const lost = (from.fields.length > 0 && to.fields.length === 0) || (from.lists.some((l) => l.rows.length > 0) && to.lists.length === 0);
+  return lost && has.size < had.size / 2;
+};
 
 const MAX_PAGES = 15;
 
@@ -287,11 +298,13 @@ export function sentValues(results: StepResult[]): SentValue[] {
   const out: SentValue[] = [];
   let open: Array<SentValue & { option: boolean; suggested?: boolean }> = [];
   const popups = new Set<string>();
+  const logins = new Set<string>();
   let group = 0;
   for (const r of results) {
     const { step, control } = r;
     if (("secret" in step && step.secret) || r.before.controls.some((c) => c.secret)) {
       open = [];
+      if (step.do === "fill" && !("secret" in step && step.secret)) logins.add(plain(step.value));
       continue;
     }
     if (step.do === "press" && /^(Enter|Tab)$/.test(step.key) && r.sent.length === 0) open = open.filter((o) => !o.suggested);
@@ -300,7 +313,7 @@ export function sentValues(results: StepResult[]): SentValue[] {
         // Si se completa dos veces, el valor anterior es el que traía el formulario, no el primer intento.
         const typed = open.find((o) => o.field === control.name);
         open = open.filter((o) => o !== typed);
-        open.push({ field: control.name, value, previous: typed?.previous ?? previous, group, delivered: false, option: step.do !== "fill", suggested: shown.length > 0 });
+        open.push({ field: control.name, value, previous: typed?.previous ?? previous, group, delivered: false, option: step.do !== "fill", suggested: shown.length > 0, ...(control.place ? { place: control.place } : {}) });
       };
       // Un campo que cambia la lista mientras se escribe es un buscador, no un dato.
       const [was, now] = [r.before.lists, r.after.lists].map((lists) => lists.map((l) => JSON.stringify(l.rows.map((x) => x.cells)))) as [string[], string[]];
@@ -314,13 +327,18 @@ export function sentValues(results: StepResult[]): SentValue[] {
       // Elegir una sugerencia completa el campo de otra manera: lo escrito era para buscarla.
       if (step.do === "click") open = open.filter((o) => !(o.suggested && (shows(control.name, o.value) || shows(control.row ?? "", o.value))));
       if (step.do === "fill" || step.do === "choose") entry(step.value, control.value ?? "");
-      else if (control.kind === "radio") entry(control.name, control.checked ? control.name : "");
+      else if (control.kind === "radio") {
+        entry(control.name, control.checked ? control.name : "");
+        const off = r.before.controls.filter((c) => c.kind === "radio" && c.checked && r.after.controls.some((n) => n.kind === "radio" && n.name === c.name && !n.checked));
+        const last = open.at(-1);
+        if (last && off.length === 1) last.instead = (off[0] as { name: string }).name;
+      }
       // Una casilla de una fila elige registros; una del formulario es un dato, y a la vista no queda escrito en ningún lado.
       else if ((step.do === "check" || step.do === "uncheck") && control.rowId === undefined) {
         const [value, previous] = [step.do === "check", control.checked === true].map(markText) as [string, string];
         const field = control.place ? `${control.place}: ${control.name}` : control.name;
         open = open.filter((o) => o.field !== field);
-        if (value !== previous) open.push({ field, value, previous, group, delivered: true, option: true, mark: true });
+        if (value !== previous) open.push({ field, value, previous, group, delivered: true, option: true, mark: true, ...(control.place ? { place: control.place } : {}) });
       }
     }
     const accepted = r.sent.filter((s) => s.status !== undefined && s.status < 400);
@@ -332,7 +350,10 @@ export function sentValues(results: StepResult[]): SentValue[] {
         if (o.value.trim() === "") continue;
         // Si otro campo lleva el mismo texto y viajó una sola vez, el que quedó sin elegir de la lista es el que falta.
         const missed = suggested === true && times(o.value) < open.filter((x) => plain(x.value) === plain(o.value)).length;
-        out.push({ ...o, by: r, delivered: o.option || (!missed && bodies.includes(plain(o.value))) });
+        const delivered = o.option || (!missed && bodies.includes(plain(o.value)));
+        // El usuario del acceso escrito en un aviso que se cerró, o la casilla que habilita el campo que se completó: no son datos.
+        if ((!delivered && logins.has(plain(o.value))) || (o.mark && open.some((x) => x !== o && x.place === o.field))) continue;
+        out.push({ ...o, by: r, delivered });
       }
       open = [];
       group += 1;
@@ -481,20 +502,6 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
 }
 
 /**
- * Nombres que estaban en la pantalla donde se guardó y ya no están. Una ficha puede mostrar un dato en un botón o un
- * enlace (el autor de un libro), y ahí no se compara: puede ser eso o un botón que cambió de nombre, así que se avisa.
- */
-export function goneNames(results: StepResult[], sent: SentValue[], pairs: Array<{ from?: View | undefined; to?: View | undefined }>): string[] {
-  const saved = new Set(results.filter((r) => r.sent.some((x) => x.status !== undefined && x.status < 400) && !r.before.controls.some((c) => c.secret)).map((r) => viewKey(r.before.url)));
-  const replaced = new Set(sent.map((s) => plain(s.previous)));
-  return [...new Set(pairs.flatMap(({ from, to }) => {
-    if (!from || !to || !saved.has(from.key)) return [];
-    const now = new Set([...viewTexts(to), ...(to.names ?? []), ...(to.headings ?? [])].map(plain));
-    return (from.names ?? []).filter((n) => /\p{L}{3}/u.test(n) && !n.startsWith("icono ") && !/\d/.test(n) && !now.has(plain(n)) && !replaced.has(plain(n)));
-  }))].slice(0, 6);
-}
-
-/**
  * Textos que se cambiaron y, recargada la misma pantalla, el título sigue igual que antes. Un historial que dice
  * "cambió el nombre a X" muestra el valor nuevo aunque el registro haya quedado con el viejo.
  */
@@ -509,6 +516,25 @@ export function stillOld(sent: SentValue[], pairs: Array<{ from?: View | undefin
     const headings = now?.to?.headings ?? [];
     const heading = headings.find((h) => shows(h, s.previous) && now?.from?.headings?.includes(h));
     return heading && !headings.some((h) => shows(h, s.value)) ? [{ sent: s, heading }] : [];
+  });
+}
+
+/**
+ * Se eligió otra opción de un registro que se abrió desde su fila y, al recargar, esa fila sigue mostrando la de antes.
+ * El historial de la app puede decir "pasó de Open a Closed" sin que haya pasado: vale lo que dice el registro.
+ */
+export function rowStillOld(results: StepResult[], sent: SentValue[], pairs: Array<{ from?: View | undefined; to?: View | undefined }>): Array<{ sent: SentValue; was: string; row: string }> {
+  return sent.flatMap((s) => {
+    const was = s.instead ?? (s.by?.before && !s.mark ? s.previous : "");
+    const at = s.by ? results.indexOf(s.by) : -1;
+    if (!s.delivered || at < 0 || !/\p{L}{3}/u.test(was) || plain(was) === plain(s.value) || sent.some((o) => o.group > s.group)) return [];
+    const row = results.slice(0, at).reverse().find((r) => r.control?.row !== undefined && r.control.kind !== "radio" && r.control.kind !== "check")?.control?.row;
+    const cells = row?.split(" | ") ?? [];
+    const name = first(cells);
+    if (!name || !cells.some((c) => plain(c) === plain(was))) return [];
+    const now = pairs.flatMap((p) => p.to?.lists ?? []).flatMap((l) => l.rows).filter((r) => plain(first(r) ?? "") === plain(name));
+    const still = now.length === 1 && now[0]?.some((c) => plain(c) === plain(was)) && !now[0].some((c) => shows(c, s.value));
+    return still ? [{ sent: s, was, row: name }] : [];
   });
 }
 

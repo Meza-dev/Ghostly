@@ -8,9 +8,10 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "cancel" | "details" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" | "another" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "cancel" | "slow" | "never" | "details" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" | "another" = "ok";
 let people: string[] = [];
 let saves = 0;
+let reads = 0;
 let city = "Salta";
 let notes: string[] = [];
 let server: Server;
@@ -63,6 +64,16 @@ beforeAll(async () => {
         return page(`<table><tr><th>Name</th><th></th></tr>${people.map((p, i) => `<tr><td>${p}</td><td><button type="button" onclick="open_(${i})">Edit</button></td></tr>`).join("")}</table><div id="d"></div>
           <script>const all = ${JSON.stringify(people.map((name, i) => ({ name, notes: notes[i] ?? "" })))};
           function open_(i) { d.innerHTML = '<form method="post"><input type="hidden" name="id" value="' + i + '"><label>Name <input name="name" value="' + all[i].name + '"></label><label>Notes <textarea name="notes">' + all[i].notes + '</textarea></label><button>Save</button></form>'; }</script>`);
+      }
+      // La ficha se dibuja después, y una vez guardada tarda más que la lectura ("slow") o no termina ("never").
+      if (mode === "slow" || mode === "never") {
+        if (req.method === "POST") {
+          saves += 1;
+          return go("/people");
+        }
+        const draw = `d.innerHTML = '<h1>Ana</h1><form method="post"><label>City <input name="city" value="${saves ? "Lima" : "Salta"}"></label><label>Owner <input name="owner" value="${saves ? "" : "Bruno"}"></label><button>Save</button></form>'`;
+        reads += 1;
+        return page(`<p>People</p><div id="d"></div><script>${saves === 0 || (mode === "slow" && reads > 4) ? draw : ""}</script>`);
       }
       // El botón que parece guardar solo abre más opciones: el que guarda es otro.
       if (mode === "details") {
@@ -193,6 +204,14 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const { result, prompts } = await run({ planner: [login, choose, { steps: [{ do: "click", on: { name: "Save" } }], more: false, expect: choose.expect }], judge: [ok] });
     expect(prompts[2]).toContain("todavía no se envió");
     expect(result.verdict).toBe("success");
+  });
+  it.each([["slow", "fail-app-bug", "Owner"], ["never", "fail-app-bug", "no terminó de cargar"]] as const)("si la pantalla donde se guardó vuelve vacía, la lee de nuevo y nunca aprueba sin verla: %s", async (kind, verdict, says) => {
+    mode = kind;
+    reads = 0;
+    const edit = { steps: [{ do: "fill", on: { name: "City" }, value: "Lima" }, { do: "click", on: { name: "Save" } }], more: false, expect: [] };
+    const { result, prompts } = await run({ planner: [login, edit], judge: [kind === "slow" ? { ...ok, verdict: "app-failed" } : ok] }, "change only the city to Lima");
+    expect(prompts.at(-1)).toContain(says);
+    expect(result.verdict).toBe(verdict);
   });
   it("volver con Cancelar y repetir el mismo camino avisa y saca ese control, en vez de cortar", async () => {
     mode = "cancel";

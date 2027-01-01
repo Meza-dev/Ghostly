@@ -9,7 +9,7 @@ export const set = (model: string, id: number, values: Record<string, unknown>):
 export const del = (model: string, values: Record<string, unknown>): Call => ["POST", "/change", { model, op: "delete", values }];
 
 const damage: Record<HelpdeskBug, Damage> = {
-  addedTwice: { method: "POST", when: /\/tickets\/submit\/$/, then: (api) => api(...add("ticket", { title: "Screen flickers", queue_id: 1, description: "Only in the morning.", priority: 3, submitter_email: "" })) },
+  addedTwice: { method: "POST", when: /\/tickets\/submit\/$/, then: (api) => api(...add("ticket", { title: "Screen flickers", queue_id: 1, description: "Only in the morning.", priority: 3, submitter_email: "demo@example.com" })) },
   titleReverts: { method: "POST", when: /\/tickets\/1\/(edit|update)\/$/, then: (api) => api(...set("ticket", 1, { title: "Printer does not print" })) },
   editClearsDescription: { method: "POST", when: /\/tickets\/3\/(edit|update)\/$/, then: (api) => api(...set("ticket", 3, { description: "" })) },
   deletesNeighbour: { method: "POST", when: /\/tickets\/(5\/delete|update)\/$/, then: (api) => api(...del("ticket", { id: 4 })) },

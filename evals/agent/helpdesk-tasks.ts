@@ -2,7 +2,8 @@ import type { Call } from "./apps/server-app.js";
 import { add, del, set, type HelpdeskBug } from "./apps/helpdesk.js";
 
 export type HelpdeskTask = { id: string; goal: string; victory: string; calls: Call[]; bug?: HelpdeskBug; claim?: boolean };
-const ticket = (title: string, description: string, more: Record<string, unknown> = {}): Call => add("ticket", { title, description, queue_id: 1, priority: 3, submitter_email: "", ...more });
+// The app fills the submitter with the email of whoever is signed in.
+const ticket = (title: string, description: string, more: Record<string, unknown> = {}): Call => add("ticket", { title, description, queue_id: 1, priority: 3, submitter_email: "demo@example.com", ...more });
 const comment = (ticket_id: number, text: string): Call => add("followup", { ticket_id, title: "Comment", comment: text, public: true });
 
 // Written from the data model, before opening any screen of the app. They are not adjusted to the results.

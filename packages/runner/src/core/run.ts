@@ -13,7 +13,7 @@ import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeSte
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { compareFields, editedRecords, rowAfter, type Edited, type Reopened } from "./reopen.js";
-import { checkExpectations, extras, fieldsOf, goneNames, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, extras, fieldsOf, isHollow, rowStillOld, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -580,6 +580,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const seen = await actor.look();
         if (viewKey(seen.url) === p.key) p.to = viewFromScreen(seen, nextPageControl(seen, new Set(["1"])) !== undefined);
       }
+      const hollow = () => pairs.filter((p) => p.from && p.to && isHollow(p.from, p.to));
+      for (let i = 0; i < 3 && hollow().length > 0; i += 1) {
+        await actor.page.waitForTimeout(700);
+        await Promise.all(hollow().map(async (p) => (p.to = (await readView(ctx, (p.from as View).url, input.baseUrl)) ?? p.to)));
+      }
       const after = pairs.flatMap((p) => (p.to ? [p.to] : []));
       const changes = pairs.flatMap((p) => (p.from && p.to ? diffViews(p.from, p.to) : []));
       const checks: string[] = [];
@@ -604,8 +609,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
       // "Crear otra" dice cómo seguir cargando, no es un dato del registro.
       const asked = (v: ValueCheck) => (v.mark ? !/\b(another|otr[oa])\b/.test(plain(v.field)) && plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
-      const gone = goneNames(mine, sent, pairs);
-      if (gone.length > 0) checks.push(`REVISAR: en la pantalla donde se guardó ya no figura ${gone.map((n) => `"${n}"`).join(", ")}. Si era un dato del registro, se perdió y el objetivo no lo pide: no lo apruebes, y decí cuál es`);
+      for (const { sent: s, was, row } of rowStillOld(mine, sent, pairs)) bad(`se eligió "${s.value}" en lugar de "${was}" y, al recargar, "${row}" sigue diciendo "${was}"`, true);
       for (const { sent: s, heading } of stillOld(sent, pairs)) bad(`se envió "${s.field}" = "${s.value}" y, al recargar, el título sigue diciendo "${heading}"`, true);
       for (const value of lost) {
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
@@ -673,6 +677,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
       // Si solo había que mirar, que nada cambie es lo correcto: lo que salió lo mandó la app por su cuenta.
       else if (accepted && changes.length === 0 && !(sent.length === 0 && expect.length > 0 && expect.every((e) => e.kind === "present" || e.kind === "absent"))) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
+      // Donde se guardó hay que volver a ver el registro, salvo que se lo haya borrado.
+      const blank = expect.some((e) => e.kind === "removed") ? [] : hollow().filter((p) => mine.some((r) => r.sent.length > 0 && !r.before.controls.some((c) => c.secret) && viewKey(r.before.url) === p.key)).map((p) => p.key);
+      if (blank.length > 0) {
+        checks.push(`SIN COMPROBAR: ${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`);
+        problems.push({ text: `${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`, app: false });
+      }
       const unread = pairs.filter((p) => !p.to).map((p) => p.key);
       if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
       if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });

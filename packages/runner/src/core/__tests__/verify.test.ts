@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, sentValues, goneNames, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type Expectation, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, sentValues, rowStillOld, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type Expectation, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -42,20 +42,6 @@ describe("sentValues, con sugerencias al escribir", () => {
   });
   it("un buscador que achica la lista no es un dato", () => {
     expect(sentValues([act({ do: "fill", value: "Mi" }, "Search", at(base), at(["Milk"])), save])).toEqual([]);
-  });
-});
-
-describe("goneNames", () => {
-  const url = "http://x/books/1";
-  const page = (...names: string[]) => view([], { key: viewKey(url), url, names });
-  const save = { step: { do: "click" }, status: "done", before: { ...screen, url }, after: { ...screen, url }, sent: [{ method: "PATCH", url, status: 200 }] } as unknown as StepResult;
-  it("avisa el dato que estaba en un botón de la ficha guardada y ya no está", () => {
-    expect(goneNames([save], [], [{ from: page("Save", "Alice Moreno", "1 Revision"), to: page("Save", "Select an item", "2 Revisions") }])).toEqual(["Alice Moreno"]);
-  });
-  it("no avisa si no se guardó ahí o si ese dato es el que se cambió", () => {
-    const pairs = [{ from: page("Alice Moreno"), to: page("Carla Vidal") }];
-    expect(goneNames([], [], pairs)).toEqual([]);
-    expect(goneNames([save], sent({ Author: "Carla Vidal" }, "Alice Moreno"), pairs)).toEqual([]);
   });
 });
 
@@ -162,6 +148,44 @@ describe("checkValues", () => {
   });
   it("acepta un valor que ya era el mismo", () => {
     expect(checkValues([{ field: "Name", value: "Hammer", previous: "Hammer", group: 0, delivered: true }], [], [view([hammer])])[0]?.result).toBe("found");
+  });
+});
+
+describe("lo que no es un dato del registro", () => {
+  const url = "http://x/books/1";
+  const at = (step: object, control: object, before: Partial<Screen> = {}, sent: object[] = []) => ({ step, status: "done", control, before: { ...screen, url, ...before }, after: { ...screen, url }, appeared: [], sent }) as unknown as StepResult;
+  const save = at({ do: "click" }, { kind: "button", name: "Save" }, {}, [{ method: "PATCH", url, status: 200, body: '{"genre":"Essay"}', document: false }]);
+  it("los datos del acceso escritos otra vez en un aviso que se cerró", () => {
+    const login = { controls: [{ id: 1, kind: "field" as const, name: "Password", secret: true }] };
+    const typed = (value: string) => at({ do: "fill", value }, { kind: "field", name: "Email" });
+    const enter = at({ do: "fill", value: "a@b.test" }, { kind: "field", name: "Email" }, login);
+    expect(sentValues([enter, typed("a@b.test"), save])).toEqual([]);
+    expect(sentValues([enter, typed("c@d.test"), save])).toMatchObject([{ value: "c@d.test", delivered: false }]);
+  });
+  it("la casilla que habilita el campo que se completó", () => {
+    const enable = at({ do: "check" }, { kind: "check", name: "Genre", checked: false });
+    const genre = at({ do: "fill", value: "Essay" }, { kind: "field", name: "Select an item...", place: "Genre" });
+    expect(sentValues([enable, genre, save]).map((s) => s.value)).toEqual(["Essay"]);
+    expect(sentValues([enable, save]).map((s) => s.field)).toEqual(["Genre"]);
+  });
+});
+
+describe("rowStillOld", () => {
+  const list = { ...screen, url: "http://x/tickets" };
+  const form = (on: string): Screen => ({ ...screen, url: "http://x/tickets/3", controls: ["Open", "Closed"].map((name, id) => ({ id, kind: "radio" as const, name, checked: name === on })) });
+  const at = (step: object, control: object, before: Screen, after: Screen, sent: object[] = []) => ({ step, status: "done", control, before, after, appeared: [], sent }) as unknown as StepResult;
+  const open = at({ do: "click" }, { id: 1, kind: "link", name: "3. Cannot sign in", row: "[ ] | 3. Cannot sign in | Open" }, list, form("Open"));
+  const choose = at({ do: "click" }, form("Open").controls[1] as object, form("Open"), form("Closed"));
+  const save = at({ do: "click" }, { id: 2, kind: "button", name: "Save" }, form("Closed"), form("Open"), [{ method: "POST", url: "http://x/tickets/3/update", status: 302, document: true }]);
+  const all = [open, choose, save];
+  const after = (...row: string[]) => [{ from: view([["[ ]", "3. Cannot sign in", "Open"]]), to: view([["[ ]", "4. Refund", "Open"], ["[ ]", ...row]]) }];
+  it("la fila del registro sigue con la opción de antes, aunque un historial diga que cambió", () => {
+    expect(rowStillOld(all, sentValues(all), after("3. Cannot sign in", "Open"))).toEqual([expect.objectContaining({ was: "Open" })]);
+  });
+  it("no avisa si la fila muestra la nueva, ya no está, o antes no mostraba la de antes", () => {
+    expect(rowStillOld(all, sentValues(all), after("3. Cannot sign in", "Closed"))).toEqual([]);
+    expect(rowStillOld(all, sentValues(all), after("3. Cannot sign in", "Closed", "Open"))).toEqual([]);
+    expect(rowStillOld(all, sentValues(all), after("5. Laptop", "Open"))).toEqual([]);
   });
 });
 
