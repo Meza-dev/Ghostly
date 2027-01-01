@@ -332,6 +332,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const how = next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ");
         if (next.steps.length > 0 && (walked.has(walk) || (trips.get(trip)?.times ?? 0) > 1)) {
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
+          // Lo mismo ya se guardó y el formulario quedó abierto, vacío: falta otro dato, no otro control.
+          if (next.steps.some((s) => results.some((r) => r.status === "done" && r.sent.some((x) => (x.status ?? 500) < 400) && JSON.stringify(r.step) === JSON.stringify(s)))) {
+            why = `Ya hiciste ${how} y la app lo aceptó: no lo cargues otra vez. Mirá qué otra cosa pide el objetivo y hacela; si no falta nada, respondé "steps": [] y "more": false.`;
+            continue;
+          }
           why = `Ya hiciste ${how} desde esta misma pantalla y volviste a ella sin avanzar: no lo repitas, eso solo abre otra página. Elegí un control distinto de ESTA pantalla: un botón de más acciones u opciones, un menú, editar u otra sección. No cierres, borres ni cambies nada que el objetivo no pida.`;
           spent = new Set(next.steps.flatMap((s) => ("target" in s ? [plain(s.target.name)] : [])));
           loops.set(viewKey(screen.url), new Set([...(loops.get(viewKey(screen.url)) ?? []), ...spent]));
@@ -380,7 +385,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           trips.set(trip, { page: viewKey(from), how, to: screen.title || viewKey(screen.url), times: (trips.get(trip)?.times ?? 0) + 1 });
         }
         if (!next.more) return "Se hicieron todos los pasos planeados.";
-        why = "Los pasos anteriores se hicieron. Esta es la pantalla nueva: seguí con lo que falta.";
+        // Un formulario que se vacía para cargar otro registro se ve igual que antes de guardar.
+        const saved = screen.url === from && next.steps.some((s) => s.do === "fill") && results.at(-1)?.sent.some((x) => (x.status ?? 500) < 400);
+        why = `Los pasos anteriores se hicieron. ${saved ? `La app aceptó ${how}: no lo cargues otra vez. ` : ""}Esta es la pantalla nueva: seguí con lo que falta.`;
       }
     };
 

@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" | "another" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -41,6 +41,14 @@ beforeAll(async () => {
           return go("/people");
         }
         return page(`<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Person <input id="q" oninput="s.innerHTML = this.value ? '<li><a href=&quot;#&quot; onclick=&quot;i.value=1;i.value=\\'Zoe\\';s.innerHTML=\\'\\';return false&quot;>Zoe</a></li>' : ''"></label><input type="hidden" name="id" id="i"><ul id="s"></ul><button>Add</button></form>`);
+      }
+      // Guarda sin recargar y deja el formulario vacío para cargar otro: la pantalla queda igual que antes.
+      if (mode === "another") {
+        if (req.method === "POST") {
+          people.push(new URLSearchParams(body).get("name") ?? "");
+          return void res.writeHead(200).end("{}");
+        }
+        return page(`<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><label>Name <input id="n"></label><button onclick="fetch('/people',{method:'POST',body:'name='+n.value}).then(()=>n.value='')">Save and add another</button>`);
       }
       // La lista no muestra las notas: solo se ven al volver a abrir el formulario, que no tiene dirección propia.
       if (mode.startsWith("dialog")) {
@@ -232,6 +240,16 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     const { result, prompts } = await run({ planner: [login, add, pick], judge: [ok] });
     expect(prompts.some((p) => p.includes('aparecieron sugerencias: "Zoe"'))).toBe(true);
     expect(people).toEqual(["Ana", "Luis", "Zoe"]);
+    expect(result.verdict).toBe("success");
+  });
+  it("si el formulario queda vacío después de guardar, avisa que ya se guardó y permite cargar el que sigue", async () => {
+    mode = "another";
+    const person = (value: string, more: boolean) => ({ steps: [{ do: "fill", on: 1, value }, { do: "click", on: 2 }], more, expect: [{ kind: "added", values: ["Zoe"] }, { kind: "added", values: ["Max"] }] });
+    const { result, prompts } = await run({ planner: [login, person("Zoe", true), person("Zoe", true), person("Max", false)], judge: [ok] }, "add Zoe and Max");
+    const planner = prompts.filter((p) => p.startsWith("planner"));
+    expect(planner[2]).toMatch(/La app aceptó .*"Zoe"/);
+    expect(planner[3]).toContain("no lo cargues otra vez");
+    expect(people).toEqual(["Ana", "Luis", "Zoe", "Max"]);
     expect(result.verdict).toBe("success");
   });
   describe("un formulario abierto sobre la lista, sin dirección propia", () => {
