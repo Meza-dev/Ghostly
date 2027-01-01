@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { alreadyThere, describeScreen, targetOf, type Screen, type Target } from "./screen.js";
-import type { Expectation } from "./verify.js";
+import { alreadyThere, describeScreen, newControls, targetOf, type Screen, type Target } from "./screen.js";
+import { viewKey, type Expectation } from "./verify.js";
 
 const EXPECT_RULES = `"expect": lo que tiene que verse en los datos de la app cuando TODO el objetivo esté cumplido. Una entrada por registro:
 {"kind":"added","values":["Ana Gómez","ana@x.com"]}   se agrega un registro que muestra esos valores
@@ -31,7 +31,8 @@ Reglas:
 4. Mirá los pasos ya hechos: no repitas lo que ya quedó hecho, salvo que el objetivo pida hacerlo más de una vez.
 5. No agregues pasos para comprobar si se guardó: eso lo hace el programa. Si el objetivo pide revisar un dato, llegá hasta la pantalla donde se ve y terminá sin tocar nada.
 6. Antes de borrar o cambiar algo, asegurate de que sea exactamente lo que pide el objetivo. Si nombra algo que ya existe (una etiqueta, un cliente), elegí el existente: no crees otro igual.
-7. "blocked": solo si el objetivo es imposible en esta app; explicá por qué. Si no, "".
+7. Un control "(recién apareció)" lo abrió tu último clic. Si se llama igual que el que tocaste, usá el nuevo: el otro cierra lo que abriste.
+8. "blocked": solo si el objetivo es imposible en esta app; explicá por qué. Si no, "".
 
 ${EXPECT_RULES}`;
 
@@ -132,6 +133,9 @@ export function describeResult(r: StepResult): string {
 }
 
 export function buildPlannerPrompt(ctx: { goal: string; screen: Screen; otherPages: string[]; results: StepResult[]; reason: string }): string {
+  // Al abrir un menú, una opción puede llamarse igual que el botón que lo abrió: se marca cuál es la nueva.
+  const last = ctx.results.at(-1);
+  const opened = last?.step.do === "click" && viewKey(last.before.url) === viewKey(ctx.screen.url) ? newControls(last.before, ctx.screen) : undefined;
   return [
     `OBJETIVO: ${ctx.goal}`,
     "",
@@ -140,7 +144,7 @@ export function buildPlannerPrompt(ctx: { goal: string; screen: Screen; otherPag
     `POR QUÉ TE CONSULTO: ${ctx.reason}`,
     "",
     "PANTALLA ACTUAL:",
-    describeScreen(ctx.screen).slice(0, 24_000),
+    describeScreen(ctx.screen, opened).slice(0, 24_000),
     ...(ctx.otherPages.length > 0 ? ["", 'FILAS EN OTRAS PÁGINAS DE LA LISTA (no hace falta pasar de página: usá {"do":"click","on":{"name":"...","row":"..."}}):', ...ctx.otherPages.map((r) => `- ${r}`)] : []),
   ].join("\n");
 }

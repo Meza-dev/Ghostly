@@ -108,6 +108,16 @@ const mentions = (c: Control, name: string) => ` ${plain(c.name)} `.includes(` $
 /** Los controles con ese nombre que ya se ven, para no confundirlos con uno que va a aparecer. */
 export const alreadyThere = (screen: Screen, name: string): string[] => screen.controls.filter((c) => mentions(c, name)).map(looksLike);
 
+/** Los controles que no estaban en la pantalla de antes: lo que abrió el último paso. */
+export function newControls(before: Screen, now: Screen): Set<number> {
+  const old = before.controls.map(looksLike);
+  return new Set(now.controls.filter((c) => {
+    const at = old.indexOf(looksLike(c));
+    if (at >= 0) old.splice(at, 1);
+    return at < 0;
+  }).map((c) => c.id));
+}
+
 /** Busca un control por lo que se ve. Nunca elige entre dos posibles. */
 export function findControl(screen: Screen, target: Target): Match {
   const name = plain(target.name);
@@ -145,9 +155,10 @@ const KIND_LABEL: Record<Control["kind"], string> = {
   button: "botón", link: "enlace", field: "campo", select: "lista", check: "casilla", radio: "opción", file: "archivo",
 };
 
-function describeControl(c: Control): string {
+function describeControl(c: Control, fresh?: Set<number>): string {
   const bits = [`[${c.id}] ${KIND_LABEL[c.kind]} "${c.name}"`];
   if (c.place) bits.push(`(${c.place})`);
+  if (fresh?.has(c.id)) bits.push("(recién apareció)");
   if (c.checked !== undefined) bits.push(c.checked ? "= marcada" : "= sin marcar");
   else if (c.value !== undefined) bits.push(`= "${c.value}"`);
   if (c.chosen) bits.push("(elegido)");
@@ -161,7 +172,7 @@ function describeControl(c: Control): string {
 const MAX_ROWS = 60;
 
 /** La pantalla en texto, para la IA. */
-export function describeScreen(screen: Screen): string {
+export function describeScreen(screen: Screen, fresh?: Set<number>): string {
   const out = [`Dirección: ${screen.url}`, `Título: ${screen.title}`];
   if (screen.headings.length > 0) out.push(`Encabezados: ${screen.headings.join(" / ")}`);
   if (screen.covered) out.push("Hay un diálogo abierto: solo se puede usar lo que figura abajo.");
@@ -169,13 +180,13 @@ export function describeScreen(screen: Screen): string {
     out.push("", `Lista ${i + 1}${list.columns.length > 0 ? ` (${list.columns.join(" | ")})` : ""}: ${list.rows.length} filas`);
     for (const row of list.rows.slice(0, MAX_ROWS)) {
       const own = screen.controls.filter((c) => c.rowId === row.id);
-      out.push(`- ${row.cells.join(" | ")}${own.length > 0 ? `  → ${own.map((c) => describeControl(c)).join(", ")}` : ""}`);
+      out.push(`- ${row.cells.join(" | ")}${own.length > 0 ? `  → ${own.map((c) => describeControl(c, fresh)).join(", ")}` : ""}`);
     }
     if (list.rows.length > MAX_ROWS) out.push(`- … y ${list.rows.length - MAX_ROWS} filas más`);
   });
   const listed = new Set(screen.lists.flatMap((l) => l.rows.slice(0, MAX_ROWS).map((r) => r.id)));
   const loose = screen.controls.filter((c) => c.rowId === undefined || !listed.has(c.rowId));
-  if (loose.length > 0) out.push("", "Controles:", ...loose.map((c) => `- ${describeControl(c)}`));
+  if (loose.length > 0) out.push("", "Controles:", ...loose.map((c) => `- ${describeControl(c, fresh)}`));
   if (screen.text.length > 0) out.push("", "Texto:", ...screen.text.map((t) => `- ${t}`));
   return out.join("\n");
 }

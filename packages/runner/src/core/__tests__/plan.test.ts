@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { readPlan } from "../plan.js";
+import type { StepResult } from "../act.js";
+import { buildPlannerPrompt, readPlan } from "../plan.js";
 import type { Control, Screen } from "../screen.js";
 
 const control = (id: number, kind: Control["kind"], name: string, extra: Partial<Control> = {}): Control => ({ id, kind, name, ...extra });
@@ -29,5 +30,18 @@ describe("readPlan", () => {
     expect(steps([{ do: "check", on: 1 }])).toBe('"check" no se puede usar en [1] "Email"');
     expect(steps([{ do: "volar" }])).toContain("Formato inválido");
     expect(readPlan({ steps: [], more: true }, screen)).toHaveProperty("error");
+  });
+});
+
+describe("buildPlannerPrompt", () => {
+  const at = (url: string, ...names: string[]): Screen => ({ ...screen, url, controls: names.map((n, i) => control(i + 1, "link", n)) });
+  const prompt = (before: Screen, now: Screen) =>
+    buildPlannerPrompt({ goal: "g", screen: now, otherPages: [], reason: "r", results: [{ step: { do: "click", target: { name: "Settings" } }, status: "done", before, sent: [], appeared: [] } as unknown as StepResult] });
+  it("marca lo que abrió el último clic, también si se llama igual que el botón que lo abrió", () => {
+    const text = prompt(at("http://x/p?id=1", "Settings", "Board"), at("http://x/p?id=1", "Settings", "Board", "Settings", "Exports"));
+    expect(text.match(/\[\d\].*recién apareció\)/g)).toEqual(['[3] enlace "Settings" (recién apareció)', '[4] enlace "Exports" (recién apareció)']);
+  });
+  it("en otra pantalla todo es nuevo: no marca nada", () => {
+    expect(prompt(at("http://x/p?id=1", "Settings"), at("http://x/p?id=2", "Settings", "Exports"))).not.toContain("recién");
   });
 });
