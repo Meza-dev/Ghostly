@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -13,6 +13,17 @@ const screen: Screen = { url: "", title: "", headings: [], controls: [], lists: 
 describe("shows", () => {
   it.each([["$29.90", "29.9"], ["$ 1.500,00", "1500"], ["1,234.50", "1234.5"], ["31/12/2026", "2026-12-31"], ["Córdoba Capital", "cordoba"]])("%s muestra %s", (text, value) => expect(shows(text, value)).toBe(true));
   it.each([["$29.00", "29.90"], ["150", "15"], ["Anabel", "Ana"], ["$1500", "150"]])("%s no muestra %s", (text, value) => expect(shows(text, value)).toBe(false));
+});
+
+describe("viewKey", () => {
+  const key = (path: string) => viewKey(`http://x${path}`);
+  it("distingue las pantallas de una app que usa siempre la misma dirección y cambia los parámetros", () => {
+    const keys = ["/", "/?controller=Board&project_id=1", "/?controller=Task&task_id=1", "/?controller=Task&task_id=2", "/admin.php?page=users", "/admin.php?page=posts"].map(key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(key("/?task_id=1&controller=Task")).toBe(key("/?controller=Task&task_id=1"));
+  });
+  it.each(["/list?page=2", "/list?offset=20&limit=10", "/list?sort=name&order=asc", "/list?q=hammer", "/list?search=", "/list?csrf_token=abc", "/list#top"])("%s es la misma lista, vista de otra forma", (path) => expect(key(path)).toBe("/list"));
+  it("conserva la ruta que va después del #, sin sus parámetros", () => expect(key("/app#/users?page=2")).toBe("/app#/users"));
 });
 
 describe("diffViews", () => {
@@ -50,6 +61,18 @@ describe("diffViews", () => {
 });
 
 describe("checkValues", () => {
+  // Una pantalla nueva con la misma ruta puede ser la misma lista con otro filtro: lo que ya se leía no prueba nada.
+  it("en una ruta ya vista solo acepta lo que no se leía antes del envío", () => {
+    const at = (query: string, text: string[]): Screen => ({ ...screen, url: `http://x/${query}`, text });
+    const save = (before: string[]): StepResult => ({ step: { do: "click", target: { kind: "button", name: "Save" } }, status: "done", detail: "", sent: [{ method: "POST", url: "http://x/", status: 200 }], appeared: [], before: at("?new=1", before), after: at("?task=6", ["Lima"]) }) as unknown as StepResult;
+    const check = (before: string[]) => {
+      const by = save(before);
+      const typed = sent({ City: "Lima" }).map((s) => ({ ...s, by }));
+      return checkValues(typed, [], [view([], { key: viewKey(by.after.url), url: by.after.url, lists: [], text: ["Lima"] })], [by])[0]?.result;
+    };
+    expect(check([])).toBe("found");
+    expect(check(["Lima"])).toBe("not-shown");
+  });
   const added = diffViews(view([hammer]), view([hammer, ["Wrench", "$29.00", "16"]]));
   it("acepta lo que se ve, marca lo distinto y avisa lo que la app no muestra", () => {
     expect(checkValues(sent({ Name: "Wrench", "Unit price": "29.90", Stock: "16", Notes: "Heavy" }), added, []).map((c) => c.result)).toEqual(["found", "different", "found", "not-shown"]);

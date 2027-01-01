@@ -561,7 +561,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const label = { added: "se agrega", removed: "se quita", modified: "se modifica", present: "se ve", absent: "no está" }[e.kind];
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);
-        else if (now !== undefined) checks.push(`REVISAR: ${text}. Dejó la lista donde estaba y ahora se ve en ${viewKey(screen.url)}${new URL(screen.url).search}: ${now}`);
+        else if (now !== undefined) checks.push(`REVISAR: ${text}. Dejó la lista donde estaba y ahora se ve en ${screen.url.slice(new URL(screen.url).origin.length)}: ${now}`);
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }

@@ -37,9 +37,30 @@ export type Expectation = { kind: "added" | "removed" | "modified" | "present" |
 /** `partial`: el cambio está, pero la app no muestra alguno de los valores con esas palabras. */
 export type ExpectationCheck = Expectation & { result: "met" | "partial" | "unmet"; unseen: string[]; by?: Change };
 
+/** Parámetros que eligen cómo se ve una lista (página, orden, búsqueda) o que cambian en cada carga. */
+const PAGING = /^(page|pagina|pg|offset|start|from|cursor|limit|size|per_?page|page_?size)$/i;
+const LOOK = /^(sort|sort_?by|order|order_?by|dir|direction|q|query|search|buscar|keywords?|(csrf_?|_)?token|_csrf|_|utm_\w+)$/i;
+
+/**
+ * Qué pantalla es una dirección. Hay apps que usan una sola ruta y dicen la pantalla en los parámetros
+ * ("/?controller=Task&id=1"), así que cuentan todos menos los que solo cambian cómo se ve la misma lista.
+ */
 export function viewKey(url: string): string {
   const u = new URL(url);
-  return u.pathname + (/^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, "") : "");
+  // "page=2" es una página de la lista; "page=users" es otra pantalla.
+  const own = [...u.searchParams].filter(([name, value]) => value !== "" && !LOOK.test(name) && !(PAGING.test(name) && /^\d+$/.test(value)));
+  const query = own.map(([name, value]) => `${name}=${value}`).sort().join("&");
+  return u.pathname + (query ? `?${query}` : "") + (/^#!?\//.test(u.hash) ? u.hash.replace(/\?.*$/, "") : "");
+}
+
+const partsOf = (key: string) => {
+  const [, path = "", query = "", hash = ""] = /^([^?#]*)(?:\?([^#]*))?(.*)$/.exec(key) ?? [];
+  return { path: path + hash, params: query.split("&").filter(Boolean) };
+};
+/** La misma pantalla, aunque una de las dos direcciones traiga algo más: después de guardar suelen agregar un aviso ("?ok=1"). */
+function sameScreen(a: string, b: string): boolean {
+  const [x, y] = [partsOf(a), partsOf(b)].sort((m, n) => m.params.length - n.params.length) as [ReturnType<typeof partsOf>, ReturnType<typeof partsOf>];
+  return x.path === y.path && x.params.every((p) => y.params.includes(p));
 }
 
 const MAX_PAGES = 15;
@@ -325,12 +346,12 @@ export function redone(sent: SentValue[], seen: Glimpse[], changes: Change[], re
       const known = typed.filter((s) => shows(mine[0]?.row.join(" | ") ?? "", s.value));
       const isIt = (row: string[]) => known.every((s) => shows(row.join(" | "), s.value));
       const now = mine.filter((c) => isIt(c.row)).length;
-      const here = seen.filter((s) => viewKey(s.url) === view);
+      const here = seen.filter((s) => sameScreen(viewKey(s.url), view));
       const most = (list: Glimpse[]) => Math.max(0, ...list.flatMap((s) => s.lists.map((l) => l.rows.filter(isIt).length)));
       const already = most(here.filter((s) => s.at < first));
       const later = groups.filter((g) => {
         const by = g[0]?.by;
-        return by && results.indexOf(by) > first && viewKey(by.before.url) === viewKey(name?.by?.before.url ?? "") && known.every((s) => g.some((o) => o.field === s.field && plain(o.value) === plain(s.value)));
+        return by && results.indexOf(by) > first && sameScreen(viewKey(by.before.url), viewKey(name?.by?.before.url ?? "")) && known.every((s) => g.some((o) => o.field === s.field && plain(o.value) === plain(s.value)));
       });
       const last = Math.max(-1, ...later.map((g) => (g[0]?.by ? results.indexOf(g[0].by) : -1)));
       const wasThere = most(here.filter((s) => s.at >= first && s.at < last)) > already;
@@ -359,7 +380,13 @@ function reachedAfter(by: StepResult | undefined, results: StepResult[], after: 
   if (!by || at < 0) return [];
   const seen = new Set([...results.slice(0, at).flatMap((r) => [viewKey(r.before.url), viewKey(r.after.url)]), viewKey(by.before.url)]);
   const later = new Set(results.slice(at).map((r) => viewKey(r.after.url)).filter((k) => !seen.has(k)));
-  return after.filter((v) => later.has(v.key));
+  const paths = new Set([...seen].map((k) => partsOf(k).path));
+  const read = new Set(results.slice(0, at + 1).flatMap((r) => [...r.before.text, ...r.before.headings, ...r.before.lists.flatMap((l) => l.rows.map((x) => rowText(x.cells)))]));
+  return after.filter((v) => later.has(v.key)).map((v) => {
+    if (!paths.has(partsOf(v.key).path)) return v;
+    // La misma ruta con otros parámetros puede ser otra forma de ver lo mismo: lo que ya se leía antes no prueba nada.
+    return { ...v, text: v.text.filter((t) => !read.has(t)), lists: v.lists.map((l) => ({ ...l, rows: l.rows.filter((r) => !read.has(rowText(r))) })) };
+  });
 }
 
 /** Un texto suelto hecho solo con palabras de la casilla: "Private" para "Make repository private". */
