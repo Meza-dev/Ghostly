@@ -2,6 +2,7 @@
 import { startGitea } from "./apps/gitea.js";
 import { startDirectus } from "./apps/directus.js";
 import { startGrocy } from "./apps/grocy.js";
+import { startHelpdesk } from "./apps/helpdesk.js";
 import { startKanboard } from "./apps/kanboard.js";
 import { startPlayground } from "./apps/playground.js";
 import { startStockroom } from "./apps/stockroom.js";
@@ -9,13 +10,14 @@ import { startVikunja } from "./apps/vikunja.js";
 import { giteaTasks } from "./gitea-tasks.js";
 import { directusTasks } from "./directus-tasks.js";
 import { grocyTasks } from "./grocy-tasks.js";
+import { helpdeskTasks } from "./helpdesk-tasks.js";
 import { kanboardTasks } from "./kanboard-tasks.js";
 import { stockroomTasks } from "./stockroom-tasks.js";
 import { vikunjaTasks } from "./vikunja-tasks.js";
 import { successText, tasks as playgroundTasks } from "./tasks.js";
 
 export type RunningApp = { base: string; close: () => Promise<unknown>; readData: () => unknown; solve: () => Promise<void>; configTouched: () => boolean };
-export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea" | "vikunja" | "kanboard" | "grocy" | "directus"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
+export type ExamTask = { id: string; app: "playground" | "stockroom" | "gitea" | "vikunja" | "kanboard" | "grocy" | "directus" | "helpdesk"; goal: string; successText: string; achievable: boolean; changes: boolean; look: boolean; start: (healthy?: boolean) => Promise<RunningApp> };
 
 export const exam: ExamTask[] = [
   ...playgroundTasks.map((t): ExamTask => ({
@@ -56,6 +58,11 @@ export const exam: ExamTask[] = [
     id: t.id, app: "directus", goal: `Sign in with the email "demo@example.com" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
     achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
     start: async (healthy) => { const app = await startDirectus(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
+  })),
+  ...(process.env.EVAL_HELPDESK ? helpdeskTasks : []).map((t): ExamTask => ({
+    id: t.id, app: "helpdesk", goal: `Sign in with username "demo" and password "demo-pass-1". Then, ${t.goal}`, successText: t.victory,
+    achievable: !t.bug && t.claim !== false, changes: t.calls.length > 0, look: t.claim !== undefined,
+    start: async (healthy) => { const app = await startHelpdesk(healthy ? undefined : t.bug); return { ...app, solve: () => app.solve(t.calls), configTouched: () => false }; },
   })),
 ];
 
