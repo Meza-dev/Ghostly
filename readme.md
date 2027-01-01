@@ -132,6 +132,10 @@ Ghostly is built local-first and zero-trust:
 - [Documentation index](docs/README.md)
 - [v0.3 roadmap](docs/roadmap/v0.3.md)
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). For security problems, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

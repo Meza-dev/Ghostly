@@ -1,0 +1,57 @@
+name: Bug report
+description: Something did not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before posting, remove passwords, API keys, private URLs and real user data, also from screenshots and logs.
+        For a security problem, follow the [security policy](https://github.com/Meza-dev/ghostly/blob/main/SECURITY.md) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Ghostly version
+      description: Output of `ghostly --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: How were you using it?
+      options:
+        - Dashboard
+        - MCP (Cursor, Claude or another editor)
+        - Command line
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal or plan
+      description: What you asked Ghostly to do, or the plan that was sent
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: Include the result, the reason shown and the step that failed
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      description: If possible, use a public page or a small demo app. Otherwise describe the screen or paste its HTML
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and AI model
+      placeholder: Windows 11, Node 22, model name
