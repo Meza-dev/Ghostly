@@ -67,6 +67,7 @@ describe("ghostly mcp", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
     process.exitCode = 0;
   });
@@ -92,6 +93,7 @@ describe("ghostly mcp", () => {
     });
 
     it("configures Claude Desktop", async () => {
+      vi.spyOn(process, "platform", "get").mockReturnValue("win32");
       writeAuthFile();
       const program = buildProgram();
 
