@@ -42,7 +42,7 @@ El código rechaza el plan si le falta comprobar algún valor escrito en los pas
 - **Ningún paso se descarta en silencio y ninguna decisión depende de palabras** ("ok", "email", "login", "crear"). Repetir un paso es válido.
 - El efecto se mide con hechos: cambió la pantalla, la dirección, un valor o hubo un pedido de red.
 - Esperas: a que termine la red y la pantalla quede quieta, con tope. No se prueban variantes adivinadas de un selector.
-- **Los envíos nunca se duplican:** si el clic generó un pedido de red que modifica datos (POST, PUT, PATCH, DELETE), no se reintenta. Si no generó ninguno, se puede reintentar una vez.
+- **Los envíos nunca se duplican:** si el clic generó un pedido de red que modifica datos (POST, PUT, PATCH, DELETE), no se reintenta. Cuentan también los envíos a otros sitios. Solo se repite un clic en una página recién abierta, después de esperar y si no salió nada hacia ningún lado.
 - Si aparece un diálogo no previsto o una pantalla distinta, el código frena y pasa a S5. No lo cierra adivinando.
 
 ### S5. Cuándo se vuelve a llamar a la IA
@@ -323,3 +323,18 @@ Próximo paso, a decidir por el usuario: que la clave de pantalla tenga en cuent
 - MCP con IA: sin medir con este código. Con `6aecbb2`, 76 de 77 aprobadas y 0 de 32 imposibles.
 
 Próximo paso: con saldo, repetir lo cortado (resto de Grocy y Kanboard, las 4 apps conocidas y el MCP con IA).
+
+### L15. Revisión del motor nuevo, en tres partes (2027-01-01)
+- Pedido del usuario: "dale, arrancá con la revisión del motor nuevo". Tres revisores (lectura y acciones; flujo y veredicto; API, web y MCP) y un verificador independiente de los arreglos.
+- Falsas aprobaciones corregidas: un plan posterior quitaba lo que ya se esperaba; una lista que da error después de borrar contaba como prueba; un valor guardado con otro signo, tilde, símbolo o fecha; datos que no salieron del navegador o un envío sin respuesta; un número encontrado en otra columna. Sin IA, además: un registro vecino que se pierde, cambia o queda vacío, y una opción de menú que no quedó.
+- Envíos dobles corregidos: clics, casillas y campos ya no se repiten, y buscar una fila en otras páginas no puede enviar datos.
+- Controles equivocados corregidos: "Ana" no es "Ana Maria", el identificador de prueba no pisa la fila, "Delete" no es "Delete account", "+" no es "−".
+- Claves: un campo llamado token, clave o PIN se oculta en eventos, comprobaciones, motivo y recetas aunque no sea de tipo contraseña.
+- También: una tabla de 1.000 filas tardaba 17 s en leerse; una ventana que se cierra sola cortaba la corrida; con `ASSIST_CORE=v2`, `submit_plan` usaba la IA sin que se la pidieran.
+- Commits: `079a215`, `5c25aee`, `65b0dfd`, `54825b4`.
+- El examen de planes escritos ignoraba `EVAL_RUNNER` y medía `dist`. Corregido en `5c25aee`.
+- Límites que quedan: se acepta cualquier ventana de confirmación del navegador y la IA ve el texto después; sin IA, un número de un vecino que cambia a otro número no frena, y tampoco se detecta que el plan no hace lo que pide el objetivo.
+- El verificador rehízo sus casos sobre `54825b4`: quedaban dos, un PIN de tres cifras en el resumen de cambios y un "Siguiente" que guardaba al buscar una fila. Corregidos con prueba después de esa ronda.
+- Examen de 107 planes escritos sin IA, sobre `54825b4` (antes de esos dos arreglos): de 75 tareas buenas terminó 73 y aprobó 70; de 32 rotas aprobó 6 (`false-claim-s-price`, `false-claim-v-done`, `false-claim-city`, `false-claim-g-closed`, `bug-s-stock-kept`, `bug-g-reopens`). Falta medir con IA.
+- Pruebas del motor con el código final: 243 de 243.
+- Risk: items 2, 3 y 4 (claves, búsqueda de controles que usan las recetas guardadas, y envíos).
