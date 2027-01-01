@@ -339,4 +339,5 @@ Próximo paso: con saldo, repetir lo cortado (resto de Grocy y Kanboard, las 4 a
 - Pruebas del motor con el código final: 250 de 250 (una necesitó más margen de tiempo).
 - Revisión nativa (consentida por el usuario; riesgo, resiliencia y confiabilidad): tres fallas críticas, las tres introducidas en esta tanda y corregidas en `a8d59dc`: el dominio sin `www` en sitios `.co.uk` o `.com.ar`, las apps que cambian de pantalla solo con el `#`, y las listas leídas con POST a las que se llega por un clic. Validada, aprobada y cerrada.
 - Avisos menores corregidos después en `b2b82fc`: un número guardado con el signo cambiado, claves que empiezan igual, rutas y sitios que se tapaban de más, y un cambio GraphQL que podía salir al pasar de página.
+- El mismo examen de 107 planes, repetido sobre `a8d59dc` y `b2b82fc`: igual resultado, tarea por tarea (70 de 75 buenas aprobadas, 6 de 32 rotas).
 - Risk: items 2, 3 y 4 (claves, búsqueda de controles que usan las recetas guardadas, y envíos).
