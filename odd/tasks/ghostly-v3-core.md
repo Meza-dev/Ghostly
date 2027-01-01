@@ -42,7 +42,7 @@ El código rechaza el plan si le falta comprobar algún valor escrito en los pas
 - **Ningún paso se descarta en silencio y ninguna decisión depende de palabras** ("ok", "email", "login", "crear"). Repetir un paso es válido.
 - El efecto se mide con hechos: cambió la pantalla, la dirección, un valor o hubo un pedido de red.
 - Esperas: a que termine la red y la pantalla quede quieta, con tope. No se prueban variantes adivinadas de un selector.
-- **Los envíos nunca se duplican:** si el clic generó un pedido de red que modifica datos (POST, PUT, PATCH, DELETE), no se reintenta. Cuentan también los envíos a otros sitios. Solo se repite un clic en una página recién abierta, después de esperar y si no salió nada hacia ningún lado.
+- **Los envíos nunca se duplican:** si el clic generó un pedido de red que modifica datos (POST, PUT, PATCH, DELETE), no se reintenta. Cuentan también los envíos a otros sitios. Un clic no se repite nunca: hay envíos que no se pueden ver. Si no tuvo efecto se informa, y quien planea decide.
 - Si aparece un diálogo no previsto o una pantalla distinta, el código frena y pasa a S5. No lo cierra adivinando.
 
 ### S5. Cuándo se vuelve a llamar a la IA
@@ -336,5 +336,7 @@ Próximo paso: con saldo, repetir lo cortado (resto de Grocy y Kanboard, las 4 a
 - Límites que quedan: se acepta cualquier ventana de confirmación del navegador y la IA ve el texto después; sin IA, un número de un vecino que cambia a otro número no frena, y tampoco se detecta que el plan no hace lo que pide el objetivo.
 - El verificador rehízo sus casos sobre `54825b4`: quedaban dos, un PIN de tres cifras en el resumen de cambios y un "Siguiente" que guardaba al buscar una fila. Corregidos con prueba después de esa ronda.
 - Examen de 107 planes escritos sin IA, sobre `54825b4` (antes de esos dos arreglos): de 75 tareas buenas terminó 73 y aprobó 70; de 32 rotas aprobó 6 (`false-claim-s-price`, `false-claim-v-done`, `false-claim-city`, `false-claim-g-closed`, `bug-s-stock-kept`, `bug-g-reopens`). Falta medir con IA.
-- Pruebas del motor con el código final: 243 de 243.
+- Pruebas del motor con el código final: 250 de 250 (una necesitó más margen de tiempo).
+- Revisión nativa (consentida por el usuario; riesgo, resiliencia y confiabilidad): tres fallas críticas, las tres introducidas en esta tanda y corregidas en `a8d59dc`: el dominio sin `www` en sitios `.co.uk` o `.com.ar`, las apps que cambian de pantalla solo con el `#`, y las listas leídas con POST a las que se llega por un clic. Validada, aprobada y cerrada.
+- Avisos menores corregidos después en `b2b82fc`: un número guardado con el signo cambiado, claves que empiezan igual, rutas y sitios que se tapaban de más, y un cambio GraphQL que podía salir al pasar de página.
 - Risk: items 2, 3 y 4 (claves, búsqueda de controles que usan las recetas guardadas, y envíos).
