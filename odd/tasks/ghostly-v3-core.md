@@ -308,3 +308,18 @@ Próximo paso, a decidir por el usuario: que la clave de pantalla tenga en cuent
 - Arreglos generales, con prueba cada uno: reabrir lo editado y comparar todos los campos, tablas y paneles sin caja propia, datos mostrados en un botón, casillas dibujadas (un solo clic), el botón que guarda cuando otro se le parece.
 - Falsas aprobaciones encontradas al repetir con `7e3ecd6`, corregidas en `85ae4b2`: `bug-h-close-reopens` (el historial decía "pasó a Closed" y el ticket seguía Open) y `bug-d-author-unlinked` (la ficha releída no había cargado).
 - Límite: lo que la app no muestra junto al registro queda "no concluyente", aunque esté bien hecho.
+- Medición con `85ae4b2`, **incompleta: se agotó el saldo de OpenRouter** (HTTP 402). Solo cuentan las corridas que terminaron antes; todas las apps ya eran conocidas.
+
+| App | Hechas | Hechas y aprobadas | Imposibles aprobadas |
+|---|---|---|---|
+| django-helpdesk (completa) | 20 de 20 | 19 de 20 | 0 de 11 |
+| Directus (completa) | 20 de 20 | 20 de 20 | 0 de 11 |
+| Grocy (parcial) | 19 de 20 | 17 de 20 | 0 de 3 |
+| Kanboard (parcial) | 13 de 14 | 13 de 14 | 0 de 3 |
+| playground (parcial) | 20 de 20 | 20 de 20 | sin medir |
+
+- Las dos no hechas (`y-chore`, `k-rename-project`) terminaron con un error de la corrida.
+- MCP sin IA, completo: 75 de 77 hechas, 71 aprobadas, 10 de 32 imposibles aprobadas. Sin IA sigue sin servir como juez.
+- MCP con IA: sin medir con este código. Con `6aecbb2`, 76 de 77 aprobadas y 0 de 32 imposibles.
+
+Próximo paso: con saldo, repetir lo cortado (resto de Grocy y Kanboard, las 4 apps conocidas y el MCP con IA).
