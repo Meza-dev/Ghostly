@@ -126,6 +126,16 @@ export type AssistedMeta = {
   };
 };
 
+// Vive acá y no en run.ts: la web importa estos tipos y no debe arrastrar Node ni Playwright.
+export type StepOutcome = {
+  index: number;
+  action: Step["action"];
+  ok: boolean;
+  error?: string;
+  a11y?: unknown;
+  screenshotPath?: string;
+};
+
 export type RunRecord = {
   id: string;
   status: RunStatus;
@@ -141,6 +151,6 @@ export type RunRecord = {
   project?: string;
   contextId?: string;
   assisted?: AssistedMeta;
-  steps: import("./run.js").StepOutcome[];
+  steps: StepOutcome[];
   videoPath?: string;
 };

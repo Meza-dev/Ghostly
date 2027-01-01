@@ -63,6 +63,7 @@ describe("ghostly install --mcp-clients (non-interactive)", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -89,6 +90,7 @@ describe("ghostly install --mcp-clients (non-interactive)", () => {
   });
 
   it("--mcp-clients claude-desktop injects only Claude Desktop, end-to-end through the adapter", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     const program = buildProgram();
 
     await program.parseAsync(["node", "ghostly", "install", "--mcp-clients", "claude-desktop"]);

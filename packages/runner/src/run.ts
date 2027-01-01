@@ -1,16 +1,9 @@
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { chromium, type BrowserContext, type Page, type Video } from "playwright";
-import type { RunInput, Step } from "./schema.js";
+import type { RunInput, Step, StepOutcome } from "./schema.js";
 
-export type StepOutcome = {
-  index: number;
-  action: Step["action"];
-  ok: boolean;
-  error?: string;
-  a11y?: unknown;
-  screenshotPath?: string;
-};
+export type { StepOutcome } from "./schema.js";
 
 export type RunResult = {
   ok: boolean;

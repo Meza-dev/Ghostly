@@ -33,23 +33,18 @@ Create your local settings. The engine needs a secret, and the dashboard expects
 node -e "require('fs').writeFileSync('.env', 'JWT_SECRET=' + require('crypto').randomBytes(32).toString('hex') + '\nAPI_PORT=4000\n')"
 ```
 
-Prepare the database and build the runner:
+Prepare the database:
 
 ```bash
 pnpm --filter @ghostly-io/api db:generate
 pnpm --filter @ghostly-io/api db:migrate
 pnpm --filter @ghostly-io/api db:seed
-pnpm --filter @ghostly-io/runner build
 ```
 
-Start the engine and the dashboard, each in its own terminal:
+Start the engine and the dashboard:
 
 ```bash
-pnpm dev:api
-```
-
-```bash
-pnpm dev:web
+pnpm dev:all
 ```
 
 Open http://localhost:5273 and sign in with the local user `admin@ghostly.local` / `admin123`.
@@ -87,7 +82,7 @@ pnpm --filter @ghostly-io/runner test
 pnpm --filter @ghostly-io/runner typecheck
 ```
 
-`runner`, `api`, `web` and `cli` have tests. Some checks already fail on `main`, so **your change must not add new failures**. If you see one that is not yours, mention it in the pull request.
+`runner`, `api`, `web` and `cli` have tests. All of them should pass on `main`. If you see a failure that is not yours, mention it in the pull request.
 
 ## Open a pull request
 
