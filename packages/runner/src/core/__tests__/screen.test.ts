@@ -47,6 +47,22 @@ describe("readScreen", () => {
     expect(s.lists.map((l) => l.rows.map((r) => r.cells))).toEqual([[["Uno", "Uno@x.test"], ["Dos", "Dos@x.test"]]]);
   });
 
+  it("lee un tablero armado como tabla: cada tarjeta es una fila de su columna", async () => {
+    const card = (n: number, name: string, color = "red") => `<div class="card ${color}"><div>#${n}</div><div><a href="/${n}">${name}</a></div></div>`;
+    const board = (...columns: string[][]) => `<table><tr><th>To do 2</th><th>Doing 1</th><th>Done</th></tr><tr>${columns.map((c) => `<td><div class="list">${c.join("")}</div><div class="folded" hidden>x</div></td>`).join("")}</tr></table>`;
+    const lists = (s: Screen) => s.lists.map((l) => [l.columns.join(), ...l.rows.map((r) => r.cells.join("|"))]);
+    expect(lists(await show(board([card(1, "Paint"), card(2, "Sweep", "blue")], [card(3, "Wash")], [])))).toEqual([["To do", "#1|Paint", "#2|Sweep"], ["Doing", "#3|Wash"]]);
+    expect(lists(await show(board([card(1, "Paint")], [card(3, "Wash")], [card(2, "Sweep")])))).toEqual([["To do", "#1|Paint"], ["Doing", "#3|Wash"], ["Done", "#2|Sweep"]]);
+  });
+  it("no toma por tablero una tabla con una sola fila, aunque sus celdas tengan la misma envoltura", async () => {
+    const s = await show(`<table><tr><th>Name</th><th>City</th><th></th></tr><tr>${["Ana", "Lima", '<a href="/1">Edit</a>'].map((c) => `<td><div class="cell"><span>${c}</span></div></td>`).join("")}</tr></table>`);
+    expect(s.lists.map((l) => [l.columns, l.rows.map((r) => r.cells)])).toEqual([[["Name", "City", ""], [["Ana", "Lima", "Edit"]]]]);
+  });
+  it("si una sección plegable tiene una tabla, lee la tabla y no la sección como una fila", async () => {
+    const s = await show(`<section class="fold"><div>Notes</div><p><a href="/n">Two lines</a></p></section><section class="fold"><div>Steps</div><table><tr><th>Title</th><th>Who</th></tr><tr><td><a href="/1">Draft</a></td><td>Ana</td></tr></table></section>`);
+    expect(s.lists.map((l) => [l.columns, l.rows.map((r) => r.cells)])).toEqual([[["Title", "Who"], [["Draft", "Ana"]]]]);
+  });
+
   it("con un diálogo abierto solo ofrece lo que se puede usar, aunque el diálogo no esté marcado como tal", async () => {
     const s = await show(`<button>Eliminar</button><div style="height:3000px"></div><button>Abajo</button>
       <div style="position:fixed;inset:0;background:#0008"><div style="background:#fff"><p>¿Eliminar a Ana?</p><button>Cancelar</button><button data-testid="confirm-ok">Confirmar</button></div></div>`);

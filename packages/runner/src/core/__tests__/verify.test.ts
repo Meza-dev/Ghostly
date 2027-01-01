@@ -122,6 +122,16 @@ describe("checkExpectations", () => {
   });
 });
 
+describe("lo que se ve en la ficha de un registro", () => {
+  const expected = [{ kind: "present" as const, values: ["Choose a logo", "Blue or green?"] }];
+  const check = (headings: string[], text: string[]) => checkExpectations(expected, [], [], { ...screen, headings, text })[0]?.result;
+  it("el nombre en el título y el dato en otra parte no se descarta, pero tampoco se da por probado", () => {
+    expect(check(["Task #3", "Choose a logo"], ["Blue or green?"])).toBe("partial");
+    expect(check(["Task #3", "Choose a logo"], ["Red"])).toBe("unmet");
+    expect(check(["All tasks"], ["Choose a logo", "Blue or green?"])).toBe("unmet");
+  });
+});
+
 describe("redone", () => {
   const form = () => ({ before: { ...screen, url: "http://x/products" } }) as unknown as StepResult;
   const [first, remove, second] = [form(), form(), form()];

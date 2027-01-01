@@ -178,14 +178,40 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   };
   const inList = new Set<Element>();
   const isTable = (el: Element) => tag(el) === "table" || ["table", "grid", "treegrid"].includes(role(el));
+  /**
+   * Un tablero dibujado con una tabla: cada celda es una columna con tarjetas, no un dato. Se reconoce porque todas
+   * las celdas tienen la misma caja adentro, sin texto propio, y esas cajas tienen elementos con varios datos.
+   */
+  const readBoard = (heads: Element[], rows: Element[][]): boolean => {
+    const bare = (el: Element) => !Array.from(el.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && clean(n.textContent));
+    const inner = (el: Element) => kids(el).filter(visible);
+    const columns = rows.map((cells) => {
+      const boxes = cells.map((c) => ({ c, parts: inner(c) }));
+      const used = boxes.filter((b) => b.parts.length > 0);
+      if (used.length < 2 || boxes.some((b) => !bare(b.c) || b.parts.length > 1)) return undefined;
+      let level = used.map((b) => b.parts[0] as Element);
+      const alike = (list: Element[]) => list.every((e) => bare(e) && !isControl(e) && shape(e) === shape(list[0] as Element));
+      if (!alike(level)) return undefined;
+      // Una caja adentro de otra, igual en todas las columnas: las tarjetas están más adentro.
+      while (level.every((e) => inner(e).length === 1) && alike(level.map((e) => inner(e)[0] as Element)) && level.some((e) => inner(inner(e)[0] as Element).length > 1 && inner(inner(e)[0] as Element).every((k) => blocks(k).length >= 2 && holdsControl(k)))) level = level.map((e) => inner(e)[0] as Element);
+      const cards = level.map(inner);
+      return cards.some((c) => c.length > 0) && cards.flat().every((k) => blocks(k).length >= 2 && holdsControl(k)) ? used.map((b, i) => ({ at: cells.indexOf(b.c), cards: cards[i] as Element[] })) : undefined;
+    });
+    if (columns.length === 0 || columns.some((c) => !c)) return false;
+    // El título suele llevar la cuenta de tarjetas: sin los números, la columna es la misma antes y después.
+    for (const c of columns.flatMap((x) => x ?? [])) addRows([clean((heads[c.at] ? ownText(heads[c.at] as Element, () => false) : "").replace(/\d+/g, ""), 60)], c.cards.map((el) => ({ el, cells: blocks(el) })));
+    return true;
+  };
   const readTable = (table: Element) => {
     const rows = all.filter((e) => (tag(e) === "tr" || role(e) === "row") && up(e, isTable) === table && visible(e));
     const cellsOf = (r: Element) => all.filter((e) => (["td", "th"].includes(tag(e)) || /cell|header/.test(role(e))) && up(e, (x) => x === r || rows.includes(x)) === r && e !== r);
     const isHead = (r: Element) => cellsOf(r).length > 0 && cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader");
     const head = rows.find(isHead);
+    if (readBoard(head ? cellsOf(head) : [], rows.filter((r) => !isHead(r)).map(cellsOf))) return;
     // Una tabla usada para acomodar la página, sin datos repetidos, no es una lista.
     addRows(head ? cellsOf(head).map((c) => ownText(c, () => false)) : [], rows.filter((r) => !isHead(r)).map((el) => ({ el, cells: cellsOf(el).map(cellText) })));
   };
+  const holdsTable = (el: Element) => all.some((e) => e !== el && isTable(e) && el.contains(e) && visible(e));
   const shape = (el: Element) => `${tag(el)}.${el.getAttribute("class") ?? ""}`;
   const blocks = (el: Element): string[] => {
     if (kinds.get(el) === "button") return [];
@@ -211,7 +237,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const always = tag(first) === "li" || tag(first) === "article" || role(first) === "listitem";
       if (tag(first) === "option" || tag(first) === "label" || (group.length < 2 && !always)) continue;
       const rich = group.every((g) => blocks(g).length >= 2 || holdsControl(g));
-      if (!(always || rich) || group.some(isForm)) continue;
+      // Una sección con una tabla adentro no es un registro: los registros son las filas de esa tabla.
+      if (!(always || rich) || group.some((g) => isForm(g) || holdsTable(g))) continue;
       for (const g of group) inList.add(g);
       addRows([], group.map((g) => ({ el: g, cells: blocks(g) })));
     }

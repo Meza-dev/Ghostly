@@ -463,6 +463,12 @@ function checkExpectation(e: Expectation, changes: Change[], after: View[], scre
       ...screen.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r.cells))), ...screen.text, ...screen.headings,
     ];
     const seen = texts.some((t) => e.values.every((v) => shows(t, v)));
+    if (e.kind === "present" && !seen && e.values.length > 1) {
+      // En la ficha de un registro el nombre es el título y los datos van sueltos: no consta que sean de él, lo mira la revisión.
+      const [name = "", ...data] = e.values;
+      const all = [...texts, screen.title, ...screen.controls.map((c) => `${c.name}: ${c.value ?? ""}`)];
+      if ([...screen.headings, screen.title].some((t) => shows(t, name)) && data.every((v) => all.some((t) => shows(t, v)))) return { ...e, result: "partial", unseen: [] };
+    }
     return { ...e, result: seen === (e.kind === "present") ? "met" : "unmet", unseen: [] };
   }
   const textsOf = (c: Change): string[] => {

@@ -562,6 +562,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const text = `${label}: ${e.values.join(", ")}`;
         if (result === "met") checks.push(`BIEN: ${text}`);
         else if (now !== undefined) checks.push(`REVISAR: ${text}. Dejó la lista donde estaba y ahora se ve en ${screen.url.slice(new URL(screen.url).origin.length)}: ${now}`);
+        else if (result === "partial" && e.kind === "present") checks.push(`REVISAR: ${text}. Está en la ficha "${e.values[0]}", pero en lugares separados: fijate si es un dato de ese registro`);
         else if (result === "partial") checks.push(`REVISAR: ${text}. El cambio está, pero la app no muestra ${unseen.map((u) => `"${u}"`).join(", ")}`);
         else bad(`no se cumple lo esperado (${text})`, false);
       }
