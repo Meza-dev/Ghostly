@@ -45,6 +45,8 @@ test("submit_plan always sends the goal and the written steps, and only turns th
   const plan = { project: "p", goal: "Add Drill", baseUrl: "http://127.0.0.1:9", stepsJson: '[{"action":"goto","url":"/"}]' };
   await call("submit_plan", plan);
   await call("submit_plan", { ...plan, assistV2: false });
-  assert.deepEqual(seen.map((b) => b.assist), [{ v2: true, goal: "Add Drill", isFullPlan: true }, { v2: true, goal: "Add Drill", isFullPlan: true, ai: false }]);
+  await call("submit_plan", { ...plan, assistV2: true });
+  const sent = { v2: true, goal: "Add Drill", isFullPlan: true };
+  assert.deepEqual(seen.map((b) => b.assist), [sent, { ...sent, ai: false }, { ...sent, ai: true }]);
   assert.equal(seen[0].assisted.goal, "Add Drill");
 });

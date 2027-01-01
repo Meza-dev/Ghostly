@@ -63,13 +63,13 @@ beforeEach(() => {
   mocks.runFlow.mockResolvedValue(result);
 });
 
-async function start(assist: Record<string, unknown> = {}) {
+async function start(assist: Record<string, unknown> = {}, model = "m") {
   const goal = "agregar un cliente";
   const response = await new Hono().route("/v1", runRouter).request("/v1/run", {
     method: "POST",
     body: JSON.stringify({
       baseUrl: "http://app.test", project: "p1", steps: [{ action: "goto", url: "/" }],
-      assisted: { goal, model: "m", generatedAt: new Date().toISOString(), promptVersion: "x" },
+      assisted: { goal, model, generatedAt: new Date().toISOString(), promptVersion: "x" },
       assist: { v2: true, goal, ...assist },
     }),
   });
@@ -116,6 +116,15 @@ it("con ASSIST_CORE=v2 un plan escrito vuelve al motor anterior", async () => {
   mocks.config.assistCore = "v2";
   await start({ isFullPlan: true });
   expect(mocks.runAssistedFlow).toHaveBeenCalledOnce();
+});
+
+it("con el motor anterior, un plan que llega por MCP no usa la IA si no se la pidieron", async () => {
+  mocks.config.assistCore = "v2";
+  await start({ isFullPlan: true }, "ghostly-mcp");
+  expect([mocks.runFlow.mock.calls.length, mocks.runAssistedFlow.mock.calls.length]).toEqual([1, 0]);
+  mocks.finalizeRun.mockClear();
+  await start({ isFullPlan: true, ai: true }, "ghostly-mcp");
+  expect([mocks.runFlow.mock.calls.length, mocks.runAssistedFlow.mock.calls.length]).toEqual([1, 1]);
 });
 
 it("con el núcleo nuevo, pedir el plan no abre la app ni consulta a la IA", async () => {

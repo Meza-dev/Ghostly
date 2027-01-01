@@ -147,7 +147,7 @@ export function registerSubmitPlanTool(server: McpServer): void {
               v2: true,
               goal: args.goal,
               isFullPlan: true,
-              ...(args.assistV2 === false ? { ai: false } : {}),
+              ...(args.assistV2 !== undefined ? { ai: args.assistV2 } : {}),
               ...(hasVictory ? { victory } : {}),
             },
             ...(codeHints ? { codeHints } : {}),

@@ -457,7 +457,9 @@ runRouter.post("/run", async (c) => {
       const useCoreV3 = assistV2 !== undefined && appConfig.assistCore === "v3";
       // Un plan ya escrito (submit_plan) se sigue tal cual: no necesita la IA para arrancar ni una corrida guardada.
       const isFullPlan = assistV2?.isFullPlan === true;
-      const withoutAi = isFullPlan && (assistV2?.ai === false || !appConfig.assistV2.enabled || !isLlmProviderConfigured());
+      // Con el motor anterior, un plan que llega por MCP solo usa la IA si se la pidieron.
+      const unasked = !useCoreV3 && assistV2?.ai === undefined && assisted?.model === "ghostly-mcp";
+      const withoutAi = isFullPlan && (unasked || assistV2?.ai === false || !appConfig.assistV2.enabled || !isLlmProviderConfigured());
       const logAssistEvent = (message: string, details?: Record<string, unknown>) => {
         // eslint-disable-next-line no-console
         console.log(`[assist-run v2] ${message}`, details ?? {});
