@@ -197,6 +197,23 @@ it("tapa una clave corta también en lo que la app muestra", { timeout: 60_000 }
   expect(JSON.stringify(result.events.map((e) => e.payload))).not.toMatch(/(?<![\w])731(?![\w])/);
 });
 
+it("sin IA no aprueba un número que quedó con el signo cambiado", { timeout: 30_000 }, async () => {
+  const rows = ["10"];
+  const url = await serve((req, b, res) => (req.method === "POST" ? (rows.push(`-${b.get("v")}`), back(res)) : send(res, table(rows, "Amount") + form("Amount"))));
+  const result = await run(url, "add 50", { steps: steps("50") });
+  expect([result.ok, result.verdictReason]).toEqual([false, expect.stringContaining("signo")]);
+});
+
+it("tapa entera una clave que empieza igual que otra, y deja sanas las rutas y el sitio", { timeout: 30_000 }, async () => {
+  let now = "";
+  const url = (await serve((req, b, res) => (req.method === "POST" ? ((now = b.get("b") ?? ""), back(res)) : send(res, `<p>Now: ${now}</p><form method="post"><label>Old password <input id="a" name="a"></label><label>New password <input id="b" name="b"></label><label>Token <input id="c" name="c"></label><button id="add">Save</button></form>`)))).replace("127.0.0.1", "localhost");
+  const result = await run(url, "change it", { steps: [{ action: "goto", url: "/" }, { action: "fill", selector: "#a", value: "Winter20" }, { action: "fill", selector: "#b", value: "Winter2027!" }, { action: "fill", selector: "#c", value: "localhost" }, { action: "click", selector: "#add" }] });
+  const text = JSON.stringify(result.events.map((e) => e.payload));
+  expect(text).not.toMatch(/Winter20|27!/);
+  expect(now).toBe("Winter2027!");
+  expect(text).toContain("http://localhost:");
+});
+
 it("buscar una fila no aprieta un Siguiente que guarda", { timeout: 60_000 }, async () => {
   const sent: string[] = [];
   const url = await serve((req, _b, res) => (req.method === "POST" ? (sent.push(req.url ?? ""), send(res, "ok")) : send(res, `<table><tr><th>Name</th><th></th></tr><tr><td>Ana</td><td><a href="/x">Open</a></td></tr></table><button onclick="fetch('/order',{method:'POST',body:'confirm=1'})">Next</button>`)));
@@ -248,5 +265,7 @@ it("un número vale en su columna, no en cualquiera de la fila", () => {
   expect(checkValues(sent, change("0"), []).map((v) => v.result)).toEqual(["found", "different"]);
   const short: Change[] = [{ kind: "added", view: "/", columns: ["Id", "Name", "Quantity"], row: ["5", "Zoe", "50"] }];
   expect(checkValues(sent, short, []).map((v) => v.result)).toEqual(["found", "not-shown"]);
+  expect(checkValues(sent, change("-5"), []).map((v) => v.result)).toEqual(["found", "flipped"]);
+  expect(checkValues(sent, change("-$5.00"), []).map((v) => v.result)).toEqual(["found", "flipped"]);
   expect(checkValues(sent, change("5.00"), []).map((v) => v.result)).toEqual(["found", "found"]);
 });

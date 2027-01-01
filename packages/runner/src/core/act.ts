@@ -280,7 +280,8 @@ export class Actor {
   private readonly loading = new Set<string>();
   private isReading(req: Request): boolean {
     const body = req.postData() ?? "";
-    return this.loading.has(`${req.method()} ${new URL(req.url()).pathname}`) || (/"query"\s*:\s*"\s*(\{|query\b)/.test(body) && !/mutation\b/i.test(body));
+    if (/\bmutation\b/i.test(body)) return false;
+    return this.loading.has(`${req.method()} ${new URL(req.url()).pathname}`) || /"query"\s*:\s*"\s*(\{|query\b)/.test(body);
   }
   private acted = false;
   private async turnEach(target: Target): Promise<boolean> {

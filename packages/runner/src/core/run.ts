@@ -105,9 +105,16 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   const hidden = new Set<string>();
   const scrub = <T>(value: T): T => {
     // Un valor corto puede ser parte de otro texto: se tapa como palabra suelta, y uno de una o dos letras solo donde se lo cita.
-    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => (h.length < 3 ? text.replaceAll(`"${h}"`, '"[oculto]"') : h.length < 4 ? text.replace(new RegExp(`(?<![\\p{L}\\d])${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "gu"), "[oculto]") : text.replaceAll(h, "[oculto]")), value) as T;
+    if (typeof value === "string") return [...hidden].sort((a, b) => b.length - a.length).reduce<string>((text, h) => (h.length < 3 ? text.replaceAll(`"${h}"`, '"[oculto]"') : h.length < 4 ? text.replace(new RegExp(`(?<![\\p{L}\\d])${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "gu"), "[oculto]") : text.replaceAll(h, "[oculto]")), value) as T;
     if (Array.isArray(value)) return value.map(scrub) as T;
-    return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === "selector" && typeof v === "string" && [...hidden].every((h) => /^\p{L}*$/u.test(h) || !v.includes(h)) ? v : scrub(v)])) as T) : value;
+    return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === "string" ? scrubField(k, v) : scrub(v)])) as T) : value;
+  };
+  /** Una ruta de archivo, un selector o el sitio de una dirección dejan de servir si se les cambia una palabra que coincide con la clave. */
+  const scrubField = (key: string, text: string): string => {
+    if (/Path$/.test(key)) return text;
+    if (key === "selector" && [...hidden].every((h) => /^\p{L}*$/u.test(h) || !text.includes(h))) return text;
+    const site = /^https?:\/\/[^/?#]+/.exec(text)?.[0] ?? "";
+    return site + scrub(text.slice(site.length));
   };
   const conceal = (step: CoreStep, control?: Control) => {
     if ("value" in step && step.value.trim() !== "" && isSensitive(step, control)) hidden.add(step.value);
@@ -672,6 +679,12 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         if (v.result === "found") checks.push(`BIEN: "${v.field}" quedó con "${v.value}"`);
         else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
         else if (v.result === "altered") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${(v.seen ?? "").slice(0, 200)}": se parece, pero no es lo mismo`, false);
+        else if (v.result === "flipped") {
+          // Un gasto de 50 se muestra -50: si está bien lo dice la revisión final, y sin ella no se aprueba.
+          const text = `se envió "${v.field}" = "${v.value}" y la app muestra "${(v.seen ?? "").slice(0, 200)}", con otro signo`;
+          checks.push(`REVISAR: ${text}`);
+          if (!deps.ask) problems.push({ text, app: false });
+        }
         else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
         // Un color o un código que el objetivo no menciona no decide si se cumplió.
         else if (v.delivered && proven && (!asked(v) || onlyGone)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió${onlyGone ? "" : " sin que el objetivo lo pida"}, y ninguna pantalla recorrida lo muestra`);

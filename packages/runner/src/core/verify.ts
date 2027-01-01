@@ -33,7 +33,7 @@ export type SentValue = { field: string; value: string; previous: string; group:
 export type ValueCheck = SentValue & {
   /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
   /** `altered`: se ve casi igual, pero le falta una tilde, un signo o un símbolo de lo que se envió. */
-  result: "found" | "different" | "not-shown" | "replaced" | "altered";
+  result: "found" | "different" | "not-shown" | "replaced" | "altered" | /** El mismo número, con signo menos. Puede ser un gasto o un error. */ "flipped";
   seen?: string;
 };
 
@@ -355,12 +355,15 @@ export function shows(text: string, value: string): boolean {
 
 /** Mayúsculas, espacios y comillas son formato; una tilde, un signo o un símbolo son parte del dato. */
 const exactly = (text: string): string => text.normalize("NFC").toLowerCase().replace(/[“”«»]/g, '"').replace(/[‘’]/g, "'").replace(/[‐-―−]/g, "-").replace(/\s+/g, " ").trim();
+const SIGNED = /(?<![\p{L}\d]\s?)-\s?\p{Sc}?\s?\d[\d.,]*|\(\s?\p{Sc}?\s?\d[\d.,]*\s?\)|\p{Sc}\s?-\s?\d[\d.,]*/gu;
+/** Se envió un número sin signo y solo se lo ve negativo. */
+const isFlipped = (text: string, value: string): boolean => isNumber(value) && !value.trim().startsWith("-") && shows(text, value) && !shows(exactly(text).replace(SIGNED, " "), value);
 /** El valor aparece sin que se le haya perdido nada. Más estricto que `shows`, que sirve para reconocer de qué se habla. */
 export function keeps(text: string, value: string): boolean {
   if (!shows(text, value)) return false;
   if (isNumber(value)) {
     // El signo tiene que estar en ese número, no en otro del mismo texto.
-    const signed = exactly(text).match(/(?<![\p{L}\d]\s?)-\s?\p{Sc}?\s?\d[\d.,]*|\(\s?\p{Sc}?\s?\d[\d.,]*\s?\)|\p{Sc}\s?-\s?\d[\d.,]*/gu) ?? [];
+    const signed = exactly(text).match(SIGNED) ?? [];
     return !value.trim().startsWith("-") || signed.some((n) => shows(n, value));
   }
   if (value.trim().startsWith("+") && !text.includes("+")) return false;
@@ -569,8 +572,12 @@ function checkMark(s: SentValue, mates: SentValue[], changes: Change[], after: V
 /** Cada valor enviado tiene que verse en los datos que cambiaron, y tal como se envió. */
 export function checkValues(sent: SentValue[], changes: Change[], after: View[], results: StepResult[] = []): ValueCheck[] {
   const gone = changes.flatMap((c) => (c.kind === "removed" ? [rowText(c.row)] : []));
-  const texts = [...changes.flatMap((c) => (c.kind === "added" ? [rowText(c.row)] : c.kind === "modified" ? [rowText(c.to)] : c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : [])), ...after.flatMap((v) => [...viewTexts(v), ...(v.names ?? [])])];
+  const changed = changes.flatMap((c) => (c.kind === "added" ? [rowText(c.row)] : c.kind === "modified" ? [rowText(c.to)] : c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
+  const texts = [...changed, ...after.flatMap((v) => [...viewTexts(v), ...(v.names ?? [])])];
   return findValues(sent, changes, after, results).map((v): ValueCheck => {
+    // Manda lo que cambió: el mismo número suelto en otro lado no dice cómo quedó este.
+    const own = changed.filter((t) => shows(t, v.value));
+    if (!v.mark && v.result === "found" && own.length > 0 && own.every((t) => isFlipped(t, v.value))) return { ...v, result: "flipped", ...(own[0] ? { seen: own[0] } : {}) };
     if (v.mark || v.result !== "found" || gone.some((t) => shows(t, v.value)) || texts.some((t) => keeps(t, v.value))) return v;
     const seen = texts.find((t) => shows(t, v.value));
     return seen === undefined ? v : { ...v, result: "altered", seen };
@@ -596,6 +603,8 @@ function findValues(sent: SentValue[], changes: Change[], after: View[], results
       if (at.length > 0 && at.every((c) => /^(id|no|nro|num|numero|number|code|codigo)$/.test(c))) return { ...s, result: "not-shown" };
     }
     if (own.length > 0 && !own.some((c) => shows(c, s.value)) && !sent.some((o) => o.group > s.group)) return { ...s, result: "different", seen: own.join(" / ") };
+    const shown = own.filter((c) => shows(c, s.value));
+    if (shown.length > 0 && shown.every((c) => isFlipped(c, s.value))) return { ...s, result: "flipped", seen: shown.join(" / ") };
     if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
     const same = plain(s.value) === plain(s.previous);
     if (same && after.some((v) => viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };

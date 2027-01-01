@@ -124,6 +124,11 @@ describe("solo usa lo que se nombró", { timeout: 30_000 }, () => {
     expect(posts).toEqual(["/order"]);
   });
 
+  it("no manda un cambio al pasar de página, aunque la app use una sola dirección para todo", async () => {
+    await perform(`<table><tr><td>Ana</td></tr></table><button onclick="fetch('/api',{method:'POST',body:JSON.stringify({query:'mutation { buy }'})})">Next</button><script>fetch('/api',{method:'POST',body:JSON.stringify({query:'{ rows }'})})</script>`, click("Delete", { row: "Zed" }));
+    expect(posts).toEqual(["/api"]);
+  });
+
   it("dice a qué se parece", async () => {
     const { result } = await perform(`<button>Delete account</button>`, click("Delete"));
     expect(result.detail).toContain('"Delete account"');
