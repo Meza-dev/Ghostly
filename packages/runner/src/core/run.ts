@@ -13,7 +13,7 @@ import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeSte
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { compareFields, editedRecords, rowAfter, type Edited, type Reopened } from "./reopen.js";
-import { checkExpectations, extras, fieldsOf, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, extras, fieldsOf, goneNames, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -159,8 +159,10 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
     let expect: Expectation[] = [];
     let blocked = "";
     const asked = new Set<string>();
+    const warned = new Set<string>();
     const refused = new Set<string>();
     const walked = new Set<string>();
+    let nudged = false;
     /** Por pantalla, los controles que ya hicieron dar una vuelta: no se vuelven a ofrecer hasta que se guarde algo. */
     const loops = new Map<string, Set<string>>();
     /** Cuántas veces se hizo cada ida a otra página, y adónde llevó. Volver una vez para probar otro camino es normal. */
@@ -193,13 +195,15 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const paged = nextPageControl(screen, new Set(["1"])) !== undefined;
       const known = paged ? await latest() : undefined;
       const otherPages = paged ? (known?.lists.flatMap((l) => l.rows) ?? []).filter((r) => !here.has(r.join("|"))).slice(0, 150).map((r) => r.filter(Boolean).join(" | ")) : [];
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         // La última consulta queda reservada para la revisión final.
         if (callsLeft() <= 1) throw new Stopped("ai-calls-exhausted");
         const raw = await ask("planner", PLANNER_SYSTEM_PROMPT, buildPlannerPrompt({ goal, screen: offered, otherPages, results, reason: note }));
         const read = readPlan(raw, screen);
         const again = "plan" in read ? read.plan.steps.find((s) => "target" in s && spent.has(plain(s.target.name))) : undefined;
         if ("plan" in read && !again) return read.plan;
+        // Una respuesta vacía se vuelve a pedir; insistir con lo mismo, una sola vez.
+        if (again && attempt > 0) break;
         note = `${why}${guide} Tu respuesta anterior no se pudo usar: ${"error" in read ? read.error : `${again ? describeStep(again, true) : ""} ya se probó y no avanza`}.`;
       }
       throw new Stopped("plan-unusable");
@@ -337,7 +341,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         const trip = `${screen.url} ${next.steps.map((s) => describeStep(s, false)).join(", ")}`;
         const from = screen.url;
         const how = next.steps.map((s) => describeStep(s, hides(s, screen))).join(", ");
-        if (next.steps.length > 0 && (walked.has(walk) || (trips.get(trip)?.times ?? 0) > 1)) {
+        const signature = `${screenKey(screen)}${JSON.stringify(next.steps)}${JSON.stringify(why)}`;
+        if (next.steps.length > 0 && (walked.has(walk) || (why.startsWith("Los pasos anteriores") && asked.has(signature) && !warned.has(signature)) || (trips.get(trip)?.times ?? 0) > 1)) {
+          warned.add(signature);
           if (why.startsWith("Ya hiciste")) return "Se trabó: volvió a proponer un camino que no avanza.";
           // Lo mismo ya se guardó y el formulario quedó abierto, vacío: falta otro dato, no otro control.
           if (next.steps.some((s) => results.some((r) => r.status === "done" && r.sent.some((x) => (x.status ?? 500) < 400) && JSON.stringify(r.step) === JSON.stringify(s)))) {
@@ -350,7 +356,6 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           continue;
         }
         // Misma pantalla y misma respuesta: insistir no cambia nada.
-        const signature = `${screenKey(screen)}${JSON.stringify(next.steps)}${JSON.stringify(why)}`;
         if (next.steps.length > 0 && asked.has(signature)) return `Se trabó: ${why}`;
         asked.add(signature);
 
@@ -391,7 +396,18 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
           asked.delete(signature);
           trips.set(trip, { page: viewKey(from), how, to: screen.title || viewKey(screen.url), times: (trips.get(trip)?.times ?? 0) + 1 });
         }
-        if (!next.more) return "Se hicieron todos los pasos planeados.";
+        if (!next.more) {
+          // Completó un formulario y el último clic no mandó nada: el botón era otro.
+          const sentAt = results.reduce((at, r, i) => (r.sent.length > 0 ? i : at), -1);
+          const pending = results.slice(sentAt + 1).filter((r) => r.status === "done" && (["fill", "choose", "check", "uncheck"].includes(r.step.do) || r.control?.kind === "radio" || r.control?.kind === "check"));
+          const last = results.at(-1);
+          if (!nudged && pending.length > 0 && last?.step.do === "click" && viewKey(last.after.url) === viewKey((pending[0] as StepResult).before.url) && expect.some((e) => e.kind !== "present" && e.kind !== "absent")) {
+            nudged = true;
+            why = `Lo que se completó todavía no se envió: ${describeStep(last.step, hidesValue(last))} no mandó ningún pedido a la app. Buscá en ESTA pantalla el botón que guarda. Si la app no necesita guardar, respondé "steps": [] y "more": false.`;
+            continue;
+          }
+          return "Se hicieron todos los pasos planeados.";
+        }
         // Un formulario que se vacía para cargar otro registro se ve igual que antes de guardar.
         const saved = screen.url === from && next.steps.some((s) => s.do === "fill") && results.at(-1)?.sent.some((x) => (x.status ?? 500) < 400);
         why = `Los pasos anteriores se hicieron. ${saved ? `La app aceptó ${how}: no lo cargues otra vez. ` : ""}Esta es la pantalla nueva: seguí con lo que falta.`;
@@ -588,6 +604,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
       // "Crear otra" dice cómo seguir cargando, no es un dato del registro.
       const asked = (v: ValueCheck) => (v.mark ? !/\b(another|otr[oa])\b/.test(plain(v.field)) && plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
+      const gone = goneNames(mine, sent, pairs);
+      if (gone.length > 0) checks.push(`REVISAR: en la pantalla donde se guardó ya no figura ${gone.map((n) => `"${n}"`).join(", ")}. Si era un dato del registro, se perdió y el objetivo no lo pide: no lo apruebes, y decí cuál es`);
       for (const { sent: s, heading } of stillOld(sent, pairs)) bad(`se envió "${s.field}" = "${s.value}" y, al recargar, el título sigue diciendo "${heading}"`, true);
       for (const value of lost) {
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
@@ -609,6 +627,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         return from ? [{ e, from }] : [];
       });
       const { found: shown, placed } = await lookFor(values.filter((v) => v.result === "not-shown" && v.delivered && !(v.mark && proven && !asked(v))), moved, changes);
+      // Elegir "Borrar" en una lista de acciones no es un dato: si solo había que quitar algo y se quitó, no hay dónde verlo.
+      const onlyGone = expected.length > 0 && proven && expect.every((x) => x.kind === "removed") && changes.every((c) => c.kind === "removed" || c.kind === "text");
       for (const v of values) {
         const opened = shown.get(v);
         if (opened !== undefined) {
@@ -620,7 +640,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
         else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
         // Un color o un código que el objetivo no menciona no decide si se cumplió.
-        else if (v.delivered && proven && !asked(v)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió sin que el objetivo lo pida, y ninguna pantalla recorrida lo muestra`);
+        else if (v.delivered && proven && (!asked(v) || onlyGone)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió${onlyGone ? "" : " sin que el objetivo lo pida"}, y ninguna pantalla recorrida lo muestra`);
         else if (v.delivered) {
           checks.push(`SIN COMPROBAR: "${v.field}" = "${v.value}" se envió y la app lo aceptó, pero ninguna pantalla recorrida lo muestra`);
           problems.push({ text: `no se pudo comprobar "${v.field}" = "${v.value}": ninguna pantalla recorrida lo muestra`, app: false });

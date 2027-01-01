@@ -154,7 +154,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     return name && `icono ${name}`;
   };
   /** Una clave inventada por el programa ("tsCZAPsME-xrzTExe3dwe") no es un nombre: cambia en cada carga. */
-  const isKey = (s: string) => /^[\w-]{12,}$/.test(s) && /\d/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s);
+  const isKey = (s: string) => /^[\w-]{12,}$/.test(s) && /[a-z]/.test(s) && /[A-Z]/.test(s) && (/\d/.test(s) || (s.match(/[A-Z]{2}|[a-z][A-Z]/g) ?? []).length > s.length / 6);
   /** El único campo de su recuadro, con un título arriba que no está enlazado a él: se lo nombra como lo lee una persona. */
   const titleOf = (el: Element): string => {
     for (let e: Element | null = el, i = 0; e && i < 8; e = parentOf(e), i += 1) {
@@ -286,14 +286,18 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     return [loose, ...parts.flatMap(blocks)].filter(Boolean);
   };
   const isForm = (el: Element) => all.some((e) => holds(el, e) && ["field", "select", "file"].includes(kinds.get(e) ?? "") && visible(e));
+  /** Lo que se ve, y todo lo que lo contiene. */
+  const seen = new Set<Element>();
+  for (const el of all) if (!seen.has(el) && visible(el)) for (let e: Element | null = el; e && !seen.has(e); e = parentOf(e)) seen.add(e);
   const seek = (el: Element) => {
-    if (!visible(el) && kids(el).every((k) => !visible(k))) return;
+    // Una caja sin tamaño puede tener colgado un panel flotante.
+    if (!seen.has(el)) return;
     if (tag(el) === "nav" || tag(el) === "header" || tag(el) === "footer" || isControl(el)) return;
     if (isTable(el)) {
       inList.add(el);
       return readTable(el);
     }
-    const parts = kids(el).filter(visible);
+    const parts = kids(el).filter((k) => seen.has(k));
     const groups = new Map<string, Element[]>();
     for (const k of parts) groups.set(shape(k), [...(groups.get(shape(k)) ?? []), k]);
     for (const group of groups.values()) {
@@ -404,13 +408,17 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const item = up(el, (e) => rowOf.has(e));
     const row = item ? rowOf.get(item) : undefined;
     // "Elegí una opción..." se repite en todos los campos: el título dice cuál es.
-    const place = placeOf(el) || (isInput(el) && kind === "field" && (el as HTMLInputElement).readOnly ? titleOf(el) : undefined);
+    const place = placeOf(el) || ((isInput(el) && kind === "field" && (el as HTMLInputElement).readOnly) || (kind === "check" && !row) ? titleOf(el) : undefined);
+    // Un botón con otros adentro ("Alice Moreno [editar] [quitar]") es un dato elegido, y el título dice de qué campo.
+    const inner = kind === "button" && !row ? all.filter((o) => o !== el && kinds.has(o) && holds(el, o)) : [];
+    const about = inner.length > 0 ? titleOf(el) : "";
     const input = el as HTMLInputElement;
     const testId = el.getAttribute("data-testid") ?? el.getAttribute("data-test") ?? el.getAttribute("data-cy") ?? undefined;
     const control: RawControl = { elementIndex: elements.push(el) - 1, kind, name: nameOf(el, kind) };
     if (row) Object.assign(control, { row: row.text, rowId: row.id });
     if (row && tag(el) === "a") control.href = (el as HTMLAnchorElement).href;
-    if (place) control.place = place;
+    if (about) Object.assign(control, { place: about, value: clean(ownText(el, (e) => inner.includes(e)), 200) });
+    else if (place) control.place = place;
     if (testId) control.testId = testId;
     if (kind === "field") {
       control.value = clean(input.value ?? el.textContent, 2000);

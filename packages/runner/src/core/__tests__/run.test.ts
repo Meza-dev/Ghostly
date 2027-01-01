@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" | "another" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "cancel" | "details" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" | "another" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -64,6 +64,16 @@ beforeAll(async () => {
           <script>const all = ${JSON.stringify(people.map((name, i) => ({ name, notes: notes[i] ?? "" })))};
           function open_(i) { d.innerHTML = '<form method="post"><input type="hidden" name="id" value="' + i + '"><label>Name <input name="name" value="' + all[i].name + '"></label><label>Notes <textarea name="notes">' + all[i].notes + '</textarea></label><button>Save</button></form>'; }</script>`);
       }
+      // El botón que parece guardar solo abre más opciones: el que guarda es otro.
+      if (mode === "details") {
+        if (req.method === "POST") {
+          people.push("Zoe");
+          return go("/people");
+        }
+        return page(`<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label><input type="radio" name="who">Zoe</label><button type="button" onclick="more.hidden = !more.hidden">Update details</button><p id="more" hidden>Extra options</p><button>Save</button></form>`);
+      }
+      // Una pantalla de la que solo se sale con "Cancel", que también manda el formulario.
+      if (mode === "cancel") return req.method === "POST" ? go("/people") : page(req.url === "/edit" ? `<form method="post"><button>Cancel</button></form>` : `<button onclick="m.hidden = false">Actions</button><p id="m" hidden><a href="/edit">Edit</a></p><button onclick="this.after('Comment')">Respond</button>`);
       // Dos páginas que se enlazan y nunca se ven iguales: muestran cuántas veces se abrieron.
       if (mode === "clock") return page(`<p>Opened ${(saves += 1)} times</p><a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
       if (mode === "still") return page(`<a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
@@ -176,6 +186,23 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect(prompts.map((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste")).indexOf(true)).toBe(6);
     // Al volver ya sabe qué probó desde ahí y adónde lo llevó.
     expect(prompts[3]).toContain('Desde esta pantalla ya probaste: clic en "Visits" (llevó a /visits)');
+  });
+  it("si el último clic no mandó lo que se eligió, pide buscar el botón que guarda", async () => {
+    mode = "details";
+    const choose = { steps: [{ do: "click", on: { name: "Zoe" } }, { do: "click", on: { name: "Update details" } }], more: false, expect: [{ kind: "added", values: ["Zoe"] }] };
+    const { result, prompts } = await run({ planner: [login, choose, { steps: [{ do: "click", on: { name: "Save" } }], more: false, expect: choose.expect }], judge: [ok] });
+    expect(prompts[2]).toContain("todavía no se envió");
+    expect(result.verdict).toBe("success");
+  });
+  it("volver con Cancelar y repetir el mismo camino avisa y saca ese control, en vez de cortar", async () => {
+    mode = "cancel";
+    const to = (name: string) => ({ steps: [{ do: "click", on: { name } }], more: true });
+    const { prompts } = await run({ planner: [login, to("Actions"), to("Edit"), to("Cancel"), to("Actions"), to("Respond"), { steps: [], more: false }], judge: [{ ...ok, verdict: "agent-failed" }] });
+    const warned = prompts.findIndex((p) => p.includes("POR QUÉ TE CONSULTO: Ya hiciste"));
+    expect(warned).toBe(5);
+    const offered = prompts[warned]?.split("PANTALLA ACTUAL:")[1];
+    expect(offered).toContain('"Respond"');
+    expect(offered).not.toContain('"Actions"');
   });
   it("si la máquina no puede grabar video, la prueba se hace igual", async () => {
     const launch = chromium.launch.bind(chromium);

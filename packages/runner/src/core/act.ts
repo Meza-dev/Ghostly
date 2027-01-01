@@ -333,7 +333,11 @@ export class Actor {
             await element.selectOption({ label }, { timeout: 2_000 });
           } else {
             const on = step.do === "check";
-            await element.setChecked(on, { timeout: 1_500 }).catch(() => press(element, found.control.kind, timeout));
+            const native = await element.evaluate((el) => el.tagName === "INPUT" || el.tagName === "LABEL" || el.hasAttribute("aria-checked")).catch(() => false);
+            // Una casilla dibujada dice su estado de otra forma: el navegador no lo entiende, y su segundo clic la dejaría como estaba.
+            if (!native && found.control.checked !== undefined) {
+              if (found.control.checked !== on) await press(element, found.control.kind, timeout);
+            } else await element.setChecked(on, { timeout: 1_500 }).catch(() => press(element, found.control.kind, timeout));
           }
         };
         if (step.do === "click") touched = { element, looks: await looksOf(element) };
@@ -394,7 +398,9 @@ export class Actor {
     }
 
     const crash = this.watch.crashes.slice(crashesBefore).find((c) => c.document || sent.some((s) => s.url === c.url && s.method === c.method));
-    const refused = sent.find((s) => s.status !== undefined && s.status >= 400 && s.status < 500);
+    // Al escribir puede fallar un pedido de fondo (renovar la sesión): solo es un rechazo del campo si llevaba lo escrito.
+    const typed = step.do === "fill" || step.do === "choose" ? [step.value, encodeURIComponent(step.value), new URLSearchParams([["", step.value]]).toString().slice(1), JSON.stringify(step.value).slice(1, -1)] : undefined;
+    const refused = sent.find((s) => s.status !== undefined && s.status >= 400 && s.status < 500 && (!typed || typed.some((v) => s.body?.includes(v))));
     const path = (e: Exchange) => new URL(e.url).pathname;
     if (crash) failure = { status: "app-error", detail: `La app respondió ${crash.status} a ${crash.method} ${path(crash)}` };
     else if (refused && !failure) failure = { status: "rejected", detail: `La app rechazó el envío (${refused.status}) a ${refused.method} ${path(refused)}` };

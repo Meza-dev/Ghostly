@@ -191,7 +191,7 @@ const MAX_ROWS = 60;
 export function describeScreen(screen: Screen, fresh?: Set<number>): string {
   const out = [`Dirección: ${screen.url}`, `Título: ${screen.title}`];
   if (screen.headings.length > 0) out.push(`Encabezados: ${screen.headings.join(" / ")}`);
-  if (screen.covered) out.push("Hay un diálogo abierto: solo se puede usar lo que figura abajo.");
+  if (screen.covered) out.push("Hay un diálogo abierto: solo se puede usar lo que figura abajo. Para usar lo que tapa, cerralo primero (su botón, o la tecla Escape).");
   screen.lists.forEach((list, i) => {
     out.push("", `Lista ${i + 1}${list.columns.length > 0 ? ` (${list.columns.join(" | ")})` : ""}: ${list.rows.length} filas`);
     for (const row of list.rows.slice(0, MAX_ROWS)) {

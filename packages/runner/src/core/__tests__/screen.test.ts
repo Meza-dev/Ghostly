@@ -1,6 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { describeScreen, findControl, readScreen, targetOf, type Screen } from "../screen.js";
+import { fieldsOf } from "../verify.js";
 
 let browser: Browser;
 let page: Page;
@@ -98,6 +99,22 @@ describe("readScreen", () => {
   it("nombra una casilla suelta por el texto de su derecha, pero no la de una fila", async () => {
     const s = await show(`<div><div><button role="checkbox" style="width:20px;height:20px"></button><button>In Print</button></div><div><textarea></textarea></div></div><table>${["Ana", "Luis"].map((n) => `<tr><td><button role="checkbox" style="width:20px;height:20px"></button></td><td>${n}</td></tr>`).join("")}</table>`);
     expect(s.controls.filter((c) => c.kind === "check").map((c) => c.name)).toEqual(["In Print", "(sin nombre)", "(sin nombre)"]);
+  });
+  it("una casilla \"Enabled\" dice de qué es si tiene un título arriba", async () => {
+    const s = await show(`<div><div class="title"><button>In Print</button></div><div><button role="checkbox" aria-pressed="true">Enabled</button></div></div>
+      <form><div><label>Password <input type="password"></label></div><div><label><input type="checkbox">Remember me</label></div></form>`);
+    expect(s.controls.filter((c) => c.kind === "check").map((c) => [c.place, c.name])).toEqual([["In Print", "Enabled"], [undefined, "Remember me"]]);
+  });
+  it("lee la lista de un panel flotante colgado de cajas sin tamaño", async () => {
+    const s = await show(`<div style="height:0"><div style="height:0"><div style="position:fixed;top:0;right:0;width:400px;height:300px"><table><tr><th>Name</th><th>City</th></tr><tr><td>Ana</td><td>Salta</td></tr></table></div></div></div>`);
+    expect(s.lists[0]?.rows[0]?.cells).toEqual(["Ana", "Salta"]);
+    expect((await show(`<button data-tooltip="iyepWPoHXpSiyNGlYYeKV" style="width:20px;height:20px"></button><button title="ClearSelection" style="width:20px;height:20px"></button>`)).controls.map((c) => c.name)).toEqual(["(sin nombre)", "ClearSelection"]);
+  });
+  it("un botón con otros botones adentro muestra un dato: lleva el nombre del campo que tiene arriba", async () => {
+    const s = await show(`<div><div><button>Author</button></div><div><button id="v"></button></div></div><div><button>Other</button></div>
+      <script>v.append("Alice Moreno"); const x = document.createElement("button"); x.textContent = "x"; x.title = "Clear"; v.append(x)</script>`);
+    expect(s.controls.find((c) => c.name.startsWith("Alice Moreno"))).toMatchObject({ kind: "button", place: "Author" });
+    expect(fieldsOf(s)).toEqual([{ name: "Author", value: "Alice Moreno" }]);
   });
   it("nombra un campo por el título de su recuadro y un ícono por su dibujo, nunca por una clave inventada", async () => {
     const field = (title: string, input: string) => `<div><div><button>${title}</button></div><div><div><div>${input}</div></div></div></div>`;

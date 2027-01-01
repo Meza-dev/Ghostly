@@ -132,7 +132,7 @@ function addPage(lists: View["lists"], before: Screen, after: Screen): void {
 }
 export function fieldsOf(screen: Screen): View["fields"] {
   return screen.controls.filter((c) => c.rowId === undefined && !c.secret && (c.value !== undefined || c.checked !== undefined))
-    .map((c) => ({ name: c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : markText(c.checked) }));
+    .map((c) => ({ name: c.kind === "button" && c.place ? c.place : c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : markText(c.checked) }));
 }
 const markText = (checked: boolean) => (checked ? "marcado" : "sin marcar");
 
@@ -318,8 +318,9 @@ export function sentValues(results: StepResult[]): SentValue[] {
       // Una casilla de una fila elige registros; una del formulario es un dato, y a la vista no queda escrito en ningún lado.
       else if ((step.do === "check" || step.do === "uncheck") && control.rowId === undefined) {
         const [value, previous] = [step.do === "check", control.checked === true].map(markText) as [string, string];
-        open = open.filter((o) => o.field !== control.name);
-        if (value !== previous) open.push({ field: control.name, value, previous, group, delivered: true, option: true, mark: true });
+        const field = control.place ? `${control.place}: ${control.name}` : control.name;
+        open = open.filter((o) => o.field !== field);
+        if (value !== previous) open.push({ field, value, previous, group, delivered: true, option: true, mark: true });
       }
     }
     const accepted = r.sent.filter((s) => s.status !== undefined && s.status < 400);
@@ -447,7 +448,7 @@ function checkMark(s: SentValue, mates: SentValue[], changes: Change[], after: V
     ...reachedAfter(s.by, results, after).flatMap((v) => [...v.text, ...v.lists.flatMap((l) => l.rows.flat())]),
     ...changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : [])),
   ];
-  if (s.value === markText(true) && fresh.some((t) => !known.has(plain(t)) && isBadgeOf(s.field, t))) return { ...s, result: "found" };
+  if (s.value === markText(true) && fresh.some((t) => !known.has(plain(t)) && isBadgeOf(s.field.split(": ").at(-1) ?? s.field, t))) return { ...s, result: "found" };
   return { ...s, result: "not-shown" };
 }
 
@@ -480,6 +481,20 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
 }
 
 /**
+ * Nombres que estaban en la pantalla donde se guardó y ya no están. Una ficha puede mostrar un dato en un botón o un
+ * enlace (el autor de un libro), y ahí no se compara: puede ser eso o un botón que cambió de nombre, así que se avisa.
+ */
+export function goneNames(results: StepResult[], sent: SentValue[], pairs: Array<{ from?: View | undefined; to?: View | undefined }>): string[] {
+  const saved = new Set(results.filter((r) => r.sent.some((x) => x.status !== undefined && x.status < 400) && !r.before.controls.some((c) => c.secret)).map((r) => viewKey(r.before.url)));
+  const replaced = new Set(sent.map((s) => plain(s.previous)));
+  return [...new Set(pairs.flatMap(({ from, to }) => {
+    if (!from || !to || !saved.has(from.key)) return [];
+    const now = new Set([...viewTexts(to), ...(to.names ?? []), ...(to.headings ?? [])].map(plain));
+    return (from.names ?? []).filter((n) => /\p{L}{3}/u.test(n) && !n.startsWith("icono ") && !/\d/.test(n) && !now.has(plain(n)) && !replaced.has(plain(n)));
+  }))].slice(0, 6);
+}
+
+/**
  * Textos que se cambiaron y, recargada la misma pantalla, el título sigue igual que antes. Un historial que dice
  * "cambió el nombre a X" muestra el valor nuevo aunque el registro haya quedado con el viejo.
  */
@@ -487,6 +502,8 @@ export function stillOld(sent: SentValue[], pairs: Array<{ from?: View | undefin
   return sent.flatMap((s) => {
     const replaced = s.delivered && !s.mark && s.by?.before && /\p{L}{3}/u.test(s.previous) && plain(s.previous) !== plain(s.value) && !sent.some((o) => o.group > s.group && o.field === s.field);
     if (!replaced) return [];
+    // Otro campo del formulario decía lo mismo y no se tocó: el título puede ser el de ese.
+    if ((s.by as StepResult).before.controls.filter((c) => c.kind === "field" && plain(c.value ?? "") === plain(s.previous)).length > 0) return [];
     const key = viewKey((s.by as StepResult).before.url);
     const now = pairs.find((p) => p.to?.key === key);
     const headings = now?.to?.headings ?? [];
@@ -539,5 +556,8 @@ function checkExpectation(e: Expectation, changes: Change[], after: View[], scre
     .flatMap((by) => textsOf(by).map((t) => ({ by, unseen: e.values.filter((v) => !shows(t, v)) })))
     .sort((a, b) => a.unseen.length - b.unseen.length)[0];
   if (!best) return { ...e, result: "unmet", unseen: e.values };
+  // Una casilla no escribe su dato: "no impreso" es "In Print: sin marcar". Si se la nombra, decide la revisión.
+  const marked = e.kind !== "modified" || best.unseen.length < e.values.length ? undefined : changes.find((c) => c.kind === "field" && [markText(true), markText(false)].includes(c.to) && e.values.some((v) => plain(v).split(/[^\p{L}]+/u).some((w) => w.length > 3 && plain(c.name).split(/[^\p{L}]+/u).includes(w))));
+  if (marked) return { ...e, result: "partial", by: marked, unseen: e.values };
   return { ...e, result: best.unseen.length === 0 ? "met" : best.unseen.length < e.values.length ? "partial" : "unmet", ...best };
 }

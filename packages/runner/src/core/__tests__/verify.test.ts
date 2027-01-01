@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, sentValues, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type Expectation, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, sentValues, goneNames, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type Expectation, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -45,6 +45,20 @@ describe("sentValues, con sugerencias al escribir", () => {
   });
 });
 
+describe("goneNames", () => {
+  const url = "http://x/books/1";
+  const page = (...names: string[]) => view([], { key: viewKey(url), url, names });
+  const save = { step: { do: "click" }, status: "done", before: { ...screen, url }, after: { ...screen, url }, sent: [{ method: "PATCH", url, status: 200 }] } as unknown as StepResult;
+  it("avisa el dato que estaba en un botón de la ficha guardada y ya no está", () => {
+    expect(goneNames([save], [], [{ from: page("Save", "Alice Moreno", "1 Revision"), to: page("Save", "Select an item", "2 Revisions") }])).toEqual(["Alice Moreno"]);
+  });
+  it("no avisa si no se guardó ahí o si ese dato es el que se cambió", () => {
+    const pairs = [{ from: page("Alice Moreno"), to: page("Carla Vidal") }];
+    expect(goneNames([], [], pairs)).toEqual([]);
+    expect(goneNames([save], sent({ Author: "Carla Vidal" }, "Alice Moreno"), pairs)).toEqual([]);
+  });
+});
+
 describe("stillOld", () => {
   const url = "http://x/issues/4";
   const page = (...headings: string[]) => view([], { key: viewKey(url), url, headings });
@@ -56,6 +70,8 @@ describe("stillOld", () => {
   it("no acusa si el título cambió, si no mostraba ese dato o si el campo estaba vacío", () => {
     expect(old("Install guide", page("Install guide #4"), page("Setup guide #4"))).toEqual([]);
     expect(old("Install guide", page("Issue"), page("Issue"))).toEqual([]);
+    const shared = [{ ...(renamed("Install guide")[0] as SentValue), by: { before: { ...screen, url, controls: [{ id: 1, kind: "field", name: "Name", value: "Install guide" }] } } as StepResult }];
+    expect(stillOld(shared, [{ from: page("Install guide"), to: page("Install guide") }])).toEqual([]);
     expect(old("", page("Install guide #4"), page("Install guide #4"))).toEqual([]);
   });
 });
@@ -146,6 +162,24 @@ describe("checkValues", () => {
   });
   it("acepta un valor que ya era el mismo", () => {
     expect(checkValues([{ field: "Name", value: "Hammer", previous: "Hammer", group: 0, delivered: true }], [], [view([hammer])])[0]?.result).toBe("found");
+  });
+});
+
+describe("una casilla que lleva el título de su campo", () => {
+  const url = "http://x/books/2";
+  const box = (value: string) => view([], { key: viewKey(url), url, fields: [{ name: "In Print: Enabled", value }, { name: "Pages", value: "96" }] });
+  const step = { step: { do: "uncheck" }, status: "done", control: { id: 1, kind: "check", name: "Enabled", place: "In Print", checked: true }, before: { ...screen, url }, after: { ...screen, url }, appeared: [], sent: [] } as unknown as StepResult;
+  const save = { ...step, step: { do: "click" }, control: { id: 2, kind: "button", name: "Save" }, sent: [{ method: "PATCH", url, status: 200, body: "{}", document: false }] } as unknown as StepResult;
+  it("se comprueba por ese nombre", () => {
+    expect(checkValues(sentValues([step, save]), [], [box("sin marcar")], [step, save])[0]?.result).toBe("found");
+    expect(checkValues(sentValues([step, save]), [], [box("marcado")], [step, save])[0]?.result).toBe("different");
+  });
+  it("lo esperado, dicho con otras palabras, queda para la revisión; otro campo no cuenta", () => {
+    const changes = diffViews(box("marcado"), box("sin marcar"));
+    const check = (...values: string[]) => checkExpectations([{ kind: "modified", values }], changes, [box("sin marcar")], screen)[0]?.result;
+    expect(check("Salt and Stone", "In Print: no")).toBe("partial");
+    expect(check("Salt and Stone", "not in print")).toBe("partial");
+    expect(check("Salt and Stone", "Genre: Poetry")).toBe("unmet");
   });
 });
 

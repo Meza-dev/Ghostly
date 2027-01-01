@@ -163,6 +163,20 @@ describe("Actor", () => {
     expect(await (await open(markup)).perform(click("Guardar"))).toMatchObject({ status: "app-error", detail: "La app respondió 500 a POST /save" });
   });
 
+  it("desmarca una casilla que dice su estado con aria-pressed con un solo clic, y no toca la que ya está así", async () => {
+    const a = await open(`<button role="checkbox" aria-pressed="true" onclick="this.setAttribute('aria-pressed', this.getAttribute('aria-pressed') !== 'true')">Enabled</button>`);
+    const step = { do: "uncheck" as const, target: { name: "Enabled" } };
+    for (let i = 0; i < 2; i += 1) expect((await a.perform(step)).after.controls[0]?.checked).toBe(false);
+  });
+
+  it("un pedido rechazado que no lleva lo escrito no es un rechazo de ese campo", async () => {
+    status = 400;
+    const field = (body: string) => `<label>Email <input oninput="fetch('/save',{method:'POST',body:${body}})"></label>`;
+    const fill = { do: "fill" as const, target: { name: "Email" }, value: "a@b.test" };
+    expect((await (await open(field("'refresh'"))).perform(fill)).status).toBe("done");
+    expect((await (await open(field("this.value"))).perform(fill)).status).toBe("rejected");
+  });
+
   it("acepta la confirmación del navegador y deja registrado lo que decía", async () => {
     const a = await open(`<button onclick="if(confirm('¿Borrar a Ana?'))out.textContent='Borrado'">Borrar</button><p id="out"></p>`);
     expect(await a.perform(click("Borrar"))).toMatchObject({ status: "done", dialog: "¿Borrar a Ana?", appeared: ["Borrado"] });
