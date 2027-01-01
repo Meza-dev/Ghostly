@@ -97,6 +97,20 @@ const invalidFields = (page: Page): Promise<string[]> =>
     return fields.map((f) => `"${(f.getAttribute("aria-label") || f.labels?.[0]?.textContent || f.placeholder || f.name).replace(/\s+/g, " ").trim()}": ${f.validationMessage}`);
   }).catch(() => []);
 
+/**
+ * Lo mismo para las apps que revisan el formulario ellas: pintan el error al lado del campo y el foco queda en el botón.
+ * Solo cuenta el botón que envía ese formulario.
+ */
+const unsentForm = (button: ElementHandle<Element>): Promise<string[]> =>
+  button.evaluate((el) => {
+    const { form, type } = el as HTMLButtonElement;
+    if (!el.isConnected || !form || type !== "submit") return [];
+    const fields = Array.from(form.elements).filter((e) => e.matches("input:invalid, select:invalid, textarea:invalid")) as HTMLInputElement[];
+    return fields.map((f) => `"${(f.getAttribute("aria-label") || f.labels?.[0]?.textContent || f.placeholder || f.name || f.id).replace(/\s+/g, " ").trim()}": ${f.validationMessage}`);
+  }).catch(() => []);
+/** Los mismos controles, con otros datos: el formulario sigue abierto. */
+const sameControls = (a: Screen, b: Screen): boolean => a.url === b.url && a.controls.length === b.controls.length && a.controls.every((c, i) => c.name === b.controls[i]?.name);
+
 export const linesOf = (s: Screen): string[] => [...s.headings, ...s.text, ...s.lists.flatMap((l) => l.rows.map((r) => r.cells.filter(Boolean).join(" | ")))];
 
 export class Actor {
@@ -333,6 +347,10 @@ export class Actor {
         if ("control" in retry && retry.control.value === "") failure = { status: "no-effect", detail: `El campo "${control.name}" no aceptó el valor` };
       }
       ({ sent, changed } = effect());
+    }
+    if (!failure && changed && sent.length === 0 && touched && control?.kind === "button" && sameControls(before, after)) {
+      const missing = await unsentForm(touched.element);
+      if (missing.length > 0) failure = { status: "rejected", detail: `El formulario no se envió. ${missing.join("; ")}` };
     }
     if (!failure && step.do === "click" && !changed && sent.length === 0 && control?.kind === "button") {
       const invalid = await invalidFields(this.page);

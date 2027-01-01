@@ -85,6 +85,14 @@ describe("Actor", () => {
     expect(result.before.controls.map((c) => c.needed ?? false)).toEqual([false, true, false]);
   });
 
+  it("explica qué falta cuando la app revisa el formulario ella y pinta el error, pero no confunde un botón de ayuda", async () => {
+    const a = await open(`<form novalidate onsubmit="return false"><label>Name <input required></label><label>Days <input required value="3"></label><button onclick="if (!this.form.checkValidity()) err.textContent='Check the form'">Save</button><button type="button" onclick="err.textContent='Tip'">Help</button></form><p id="err"></p>`);
+    const saved = await a.perform(click("Save"));
+    expect(saved).toMatchObject({ status: "rejected", sent: [] });
+    expect(saved.detail).toContain('"Name"');
+    expect(saved.detail).not.toContain('"Days"');
+    expect(await a.perform(click("Help"))).toMatchObject({ status: "done", appeared: ["Tip"] });
+  });
   it("escribe con teclado: ve las sugerencias que aparecen al soltar la tecla, y deja el valor completo en cualquier campo", async () => {
     const a = await open(`<label>Label <input id="q" onkeyup="out.innerHTML='<button>urgent (existing)</button>'"></label><div id="out"></div>`);
     const typed = await a.perform({ do: "fill", target: { name: "Label" }, value: "urgent" });

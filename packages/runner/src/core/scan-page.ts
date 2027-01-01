@@ -205,6 +205,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     });
   };
   const inList = new Set<Element>();
+  const spanned: string[] = [];
   const isTable = (el: Element) => tag(el) === "table" || ["table", "grid", "treegrid"].includes(role(el));
   /**
    * Un tablero dibujado con una tabla: cada celda es una columna con tarjetas, no un dato. Se reconoce porque todas
@@ -235,9 +236,13 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const cellsOf = (r: Element) => all.filter((e) => (["td", "th"].includes(tag(e)) || /cell|header/.test(role(e))) && up(e, (x) => x === r || rows.includes(x)) === r && e !== r);
     const isHead = (r: Element) => cellsOf(r).length > 0 && cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader");
     const head = rows.find(isHead);
-    if (readBoard(head ? cellsOf(head) : [], rows.filter((r) => !isHead(r)).map(cellsOf))) return;
+    // Una sola celda a todo el ancho, sin nada para usar, es un título de grupo o un aviso ("No hay datos"), no un registro.
+    const wide = (r: Element) => cellsOf(r).length === 1 && ((cellsOf(r)[0] as HTMLTableCellElement).colSpan ?? 1) > 1 && !holdsControl(r);
+    const notes = rows.filter((r) => !isHead(r) && wide(r));
+    notes.forEach((r) => spanned.push(cellText(r)));
+    if (readBoard(head ? cellsOf(head) : [], rows.filter((r) => !isHead(r) && !notes.includes(r)).map(cellsOf))) return;
     // Una tabla usada para acomodar la página, sin datos repetidos, no es una lista.
-    addRows(head ? cellsOf(head).map((c) => ownText(c, () => false)) : [], rows.filter((r) => !isHead(r)).map((el) => ({ el, cells: cellsOf(el).map(cellText) })));
+    addRows(head ? cellsOf(head).map((c) => ownText(c, () => false)) : [], rows.filter((r) => !isHead(r) && !notes.includes(r)).map((el) => ({ el, cells: cellsOf(el).map(cellText) })));
   };
   const holdsTable = (el: Element) => all.some((e) => e !== el && isTable(e) && holds(el, e) && visible(e));
   const shape = (el: Element) => `${tag(el)}.${el.getAttribute("class") ?? ""}`;
@@ -322,7 +327,12 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const y = at.y + r.top + r.height / 2;
       const view = b.ownerDocument.defaultView ?? window;
       // También puede haber quedado fuera de la parte visible de un menú o un panel que se desplaza.
-      const panel = up(parentOf(b) ?? b, (e) => e.ownerDocument === b.ownerDocument && /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight);
+      // Hay menús largos que recién muestran su barra al pasarles el mouse. Uno plegado, en cambio, casi no tiene alto.
+      const scrolls = (e: Element) => {
+        const flow = getComputedStyle(e).overflowY;
+        return /auto|scroll/.test(flow) || (flow === "hidden" && e.clientHeight >= 100 && (["nav", "ul", "ol", "aside"].includes(tag(e)) || ["menu", "navigation", "tree", "listbox"].includes(role(e))));
+      };
+      const panel = up(parentOf(b) ?? b, (e) => e.ownerDocument === b.ownerDocument && e.scrollHeight > e.clientHeight && scrolls(e));
       const p = panel && panel !== b.ownerDocument.body ? panel.getBoundingClientRect() : undefined;
       const scrolled = (p && (y - at.y < p.top || y - at.y >= p.bottom)) || x - at.x < 0 || y - at.y < 0 || x - at.x >= view.innerWidth || y - at.y >= view.innerHeight;
       if (scrolled || x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || holds(backdrop, b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
@@ -394,6 +404,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     parts.forEach(gather);
   };
   gather(document.body);
+  for (const line of spanned) if (line && !text.includes(line)) text.push(line);
 
   return { scan: { headings, controls, lists, text: text.slice(0, 80), covered: Boolean(backdrop) && hidden > 0 }, elements };
 }

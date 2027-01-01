@@ -12,7 +12,8 @@ import { sameSite } from "./network.js";
 import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeStep, EXPECT_SYSTEM_PROMPT, hidesValue, PLANNER_SYSTEM_PROMPT, readExpect, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
-import { checkExpectations, extras, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { compareFields, editedRecords, rowAfter, type Edited, type Reopened } from "./reopen.js";
+import { checkExpectations, extras, fieldsOf, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -371,6 +372,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
     };
 
+    const readOnly = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) ? route.continue() : route.abort());
     const lookSteps = new Set<StepResult>();
     let lastLook: StepResult[] = [];
     /**
@@ -385,7 +387,6 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       if (missing.length + moved.length === 0 || !home) return { found, placed };
       const record = new Set(changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : [])).map(plain));
       const target = actor.page;
-      const readOnly = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) ? route.continue() : route.abort());
       await target.goto(home, { waitUntil: "domcontentloaded" }).catch(() => undefined);
       screen = await actor.look();
       await target.route("**/*", readOnly);
@@ -458,6 +459,44 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       return { found, placed };
     };
 
+    /**
+     * Vuelve a abrir, sin poder guardar nada, los registros que se editaron en un formulario sobre la lista: es la única
+     * forma de ver los datos que la lista no muestra, y los que el guardado pisó sin que nadie los toque.
+     */
+    const reopen = async (mine: StepResult[]) => {
+      const out: Array<{ edited: Edited; result: Reopened }> = [];
+      const records = editedRecords(mine).slice(-3);
+      if (records.length === 0) return out;
+      const target = actor.page;
+      const back = target.url();
+      await target.route("**/*", readOnly);
+      try {
+        for (const edited of records) {
+          await target.goto(edited.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+          let seen = await actor.look();
+          const row = rowAfter(edited, seen);
+          if (edited.row !== undefined && row === undefined) continue;
+          let opened = true;
+          for (const [i, step] of edited.path.entries()) {
+            const again = i === 0 && row !== undefined && "target" in step && step.target ? ({ ...step, target: { kind: step.target.kind, name: step.target.name, row } } as CoreStep) : step;
+            const r = await actor.perform(again);
+            seen = r.after;
+            if (r.status !== "done") {
+              opened = false;
+              break;
+            }
+          }
+          const result = opened ? compareFields(edited, fieldsOf(seen)) : undefined;
+          if (result) out.push({ edited, result });
+        }
+      } finally {
+        await target.unroute("**/*", readOnly);
+      }
+      await target.goto(back, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+      screen = await actor.look();
+      return out;
+    };
+
     /** Campos del plan que ya se ven y son contraseñas, aunque su selector no lo diga. */
     const secretAt = new Set<string>();
     const isSecret = (s: CoreStep) => "value" in s && ((s.target.selector !== undefined && secretAt.has(s.target.selector)) || describeTypedValue(s.target.name, s.value) !== s.value);
@@ -509,6 +548,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       };
       const mine = results.filter((r) => !lookSteps.has(r));
       const sent = sentValues(mine);
+      for (const { edited, result } of await reopen(mine)) {
+        for (const f of result.lost) bad(`al abrir "${result.to.find((v) => v) ?? ""}" después de guardar, "${f.name}" dice "${f.now}" y antes decía "${f.was}"; nadie lo cambió`, true);
+        const listed = changes.some((c) => c.kind === "modified" && edited.fields.every((f) => !f.typed || shows(c.to.join(" | "), f.typed)));
+        if ((!listed || result.lost.length > 0) && result.to.some((v, i) => v !== result.from[i])) changes.push({ kind: "modified", view: `${viewKey(edited.url)}, al abrir el registro`, columns: result.columns, from: result.from, to: result.to });
+      }
       const values = checkValues(sent, changes, after, mine);
       for (const { first, kept } of sentAgain(sent)) bad(`se envió "${first.field}" = "${first.value}", ${kept ? `la app guardó "${kept}"` : "la app no lo guardó"} y hubo que corregirlo con otro envío`, true);
       const seen = [...results.flatMap((r, at): Glimpse[] => [{ at: at - 1, url: r.before.url, lists: r.before.lists.map((l) => ({ rows: l.rows.map((x) => x.cells) })) }, { at, url: r.after.url, lists: r.after.lists.map((l) => ({ rows: l.rows.map((x) => x.cells) })) }]), ...glimpses];
@@ -578,7 +622,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         checks.push(`SIN COMPROBAR: ${text}`);
         problems.push({ text, app: false });
       }
-      else if (accepted && changes.length === 0) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
+      // Si solo había que mirar, que nada cambie es lo correcto: lo que salió lo mandó la app por su cuenta.
+      else if (accepted && changes.length === 0 && !(sent.length === 0 && expect.length > 0 && expect.every((e) => e.kind === "present" || e.kind === "absent"))) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
       const unread = pairs.filter((p) => !p.to).map((p) => p.key);
       if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
       if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });

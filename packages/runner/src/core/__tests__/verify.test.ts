@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, sentValues, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -13,6 +13,31 @@ const screen: Screen = { url: "", title: "", headings: [], controls: [], lists: 
 describe("shows", () => {
   it.each([["$29.90", "29.9"], ["$ 1.500,00", "1500"], ["1,234.50", "1234.5"], ["31/12/2026", "2026-12-31"], ["Córdoba Capital", "cordoba"]])("%s muestra %s", (text, value) => expect(shows(text, value)).toBe(true));
   it.each([["$29.00", "29.90"], ["150", "15"], ["Anabel", "Ana"], ["$1500", "150"]])("%s no muestra %s", (text, value) => expect(shows(text, value)).toBe(false));
+});
+
+describe("sentValues, con sugerencias al escribir", () => {
+  const control = (name: string, value = "", row?: string) => ({ id: 1, kind: "field" as const, name, value, ...(row ? { row } : {}) });
+  const at = (...lists: string[][]): Screen => ({ ...screen, url: "http://x/", lists: lists.map((l) => ({ columns: [], rows: l.map((c, id) => ({ id, cells: [c] })) })) });
+  const base = ["Milk", "Rice"];
+  const act = (step: object, name: string, before: Screen, after: Screen, body?: string, row?: string) =>
+    ({ step, status: "done", control: control(name, "", row), before, after, appeared: [], sent: body === undefined ? [] : [{ method: "POST", url: "http://x/api", status: 200, body, document: false }] }) as unknown as StepResult;
+  const typed = act({ do: "fill", value: "Coffee" }, "Product", at(base), at(base, ["Coffee", "Coffee beans"]));
+  const note = act({ do: "fill", value: "Coffee" }, "Note", at(base, ["Coffee", "Coffee beans"]), at(base));
+  const save = act({ do: "click" }, "Save", at(base), at(base), '{"product_id":"","note":"Coffee"}');
+  const added = (row: string[]) => diffViews(view([hammer]), view([hammer, row]));
+  it("si no se eligió ninguna y lo escrito no viajó, otro campo con el mismo texto no lo prueba", () => {
+    const sent = sentValues([typed, note, save]);
+    expect(sent.map((s) => [s.field, s.delivered])).toEqual([["Product", false], ["Note", true]]);
+    expect(checkValues(sent, added(["Coffee", "", "2"]), []).map((c) => c.result)).toEqual(["not-shown", "found"]);
+    expect(checkValues(sent, added(["Coffee", "Coffee", "2"]), []).map((c) => c.result)).toEqual(["found", "found"]);
+  });
+  it("si se eligió una, lo escrito era para buscarla", () => {
+    const pick = act({ do: "click" }, "Coffee beans", at(base, ["Coffee", "Coffee beans"]), at(base));
+    expect(sentValues([typed, pick, save])).toEqual([]);
+  });
+  it("un buscador que achica la lista no es un dato", () => {
+    expect(sentValues([act({ do: "fill", value: "Mi" }, "Search", at(base), at(["Milk"])), save])).toEqual([]);
+  });
 });
 
 describe("viewKey", () => {

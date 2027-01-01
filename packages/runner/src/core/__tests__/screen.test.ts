@@ -79,6 +79,9 @@ describe("readScreen", () => {
   it("ofrece lo que quedó más abajo en un menú con su propio desplazamiento", async () => {
     const s = await show(`<div style="position:fixed;top:0;height:100px;width:200px;overflow-y:auto"><a href="/a">Top</a><div style="height:96px"></div><a href="/b">Bottom</a></div><div style="position:fixed;top:100px;height:60px;width:200px;background:#ccc">Footer</div>`);
     expect(names(s)).toEqual(["link:Top", "link:Bottom"]);
+    const menu = (height: number) => `<ul style="position:fixed;top:0;height:${height}px;width:200px;overflow:hidden;margin:0"><li style="height:${height}px"><a href="/a">Top</a></li><li><a href="/b">Bottom</a></li></ul><div style="position:fixed;top:${height}px;height:60px;width:200px;background:#ccc">Footer</div>`;
+    expect(names(await show(menu(120)))).toEqual(["link:Top", "link:Bottom"]);
+    expect(names(await show(menu(40)))).toEqual(["link:Top"]);
   });
   it("no ofrece una lista escondida aunque su etiqueta se vea, pero sí una casilla que se marca por su etiqueta", async () => {
     const s = await show(`<label for="p">Product</label><input aria-label="Product"><select id="p" style="display:none"><option>Milk</option></select><label>Paid <input type="checkbox" style="display:none"></label>`);
@@ -89,6 +92,13 @@ describe("readScreen", () => {
     await page.addStyleTag({ content: "i { display: inline-block; width: 9px; height: 9px }" });
     expect(names((await readScreen(page)).screen)).toEqual(["button:Clear filter", "link:icono wrench", "button:icono trash can", "button:(sin nombre)"]);
     expect(s.covered).toBe(false);
+  });
+  it("una celda a todo el ancho es un título de grupo o un aviso, no un registro; si tiene un botón, sí", async () => {
+    const table = (rows: string) => `<table><tr><th>Item</th><th>Amount</th></tr>${rows}</table>`;
+    const s = await show(table(`<tr><td colspan="2">Ungrouped</td></tr><tr><td>Candles</td><td>1</td></tr><tr><td colspan="2">Details <button>Open</button></td></tr>`));
+    expect(s.lists.map((l) => l.rows.map((r) => r.cells))).toEqual([[["Candles", "1"], ["Details"]]]);
+    expect(s.text).toEqual(["Ungrouped"]);
+    expect((await show(table(`<tr><td colspan="2">No data</td></tr>`))).lists).toEqual([]);
   });
   it("con un diálogo abierto solo ofrece lo que se puede usar, aunque el diálogo no esté marcado como tal", async () => {
     const s = await show(`<button>Eliminar</button><div style="height:3000px"></div><button>Abajo</button>

@@ -129,7 +129,7 @@ function addPage(lists: View["lists"], before: Screen, after: Screen): void {
     if (target) target.rows.push(...l.rows.map((r) => r.cells));
   });
 }
-function fieldsOf(screen: Screen): View["fields"] {
+export function fieldsOf(screen: Screen): View["fields"] {
   return screen.controls.filter((c) => c.rowId === undefined && !c.secret && (c.value !== undefined || c.checked !== undefined))
     .map((c) => ({ name: c.place ? `${c.place}: ${c.name}` : c.name, value: c.checked === undefined ? (c.value ?? "") : markText(c.checked) }));
 }
@@ -263,7 +263,8 @@ export const decode = (body: string): string => {
 /** Lo que Ghostly completó y la app aceptó, agrupado por envío. Un formulario con contraseña es un acceso, no un dato. */
 export function sentValues(results: StepResult[]): SentValue[] {
   const out: SentValue[] = [];
-  let open: Array<SentValue & { option: boolean }> = [];
+  let open: Array<SentValue & { option: boolean; suggested?: boolean }> = [];
+  const popups = new Set<string>();
   let group = 0;
   for (const r of results) {
     const { step, control } = r;
@@ -271,16 +272,25 @@ export function sentValues(results: StepResult[]): SentValue[] {
       open = [];
       continue;
     }
+    if (step.do === "press" && /^(Enter|Tab)$/.test(step.key) && r.sent.length === 0) open = open.filter((o) => !o.suggested);
     if (control && r.status === "done") {
       const entry = (value: string, previous: string) => {
         // Si se completa dos veces, el valor anterior es el que traía el formulario, no el primer intento.
         const typed = open.find((o) => o.field === control.name);
         open = open.filter((o) => o !== typed);
-        open.push({ field: control.name, value, previous: typed?.previous ?? previous, group, delivered: false, option: step.do !== "fill" });
+        open.push({ field: control.name, value, previous: typed?.previous ?? previous, group, delivered: false, option: step.do !== "fill", suggested: shown.length > 0 });
       };
       // Un campo que cambia la lista mientras se escribe es un buscador, no un dato.
-      const filters = step.do === "fill" && JSON.stringify(r.before.lists) !== JSON.stringify(r.after.lists);
+      const [was, now] = [r.before.lists, r.after.lists].map((lists) => lists.map((l) => JSON.stringify(l.rows.map((x) => x.cells)))) as [string[], string[]];
+      const shown = now.filter((l) => !was.includes(l));
+      const hidden = was.filter((l) => !now.includes(l));
+      // Una lista que aparece al escribir y se va al seguir son sugerencias: la página de atrás quedó igual.
+      const suggests = step.do === "fill" && (shown.length > 0 || hidden.length > 0) && hidden.every((l) => popups.has(l));
+      if (suggests) for (const l of shown) popups.add(l);
+      const filters = step.do === "fill" && (shown.length > 0 || hidden.length > 0) && !suggests;
       if (filters) continue;
+      // Elegir una sugerencia completa el campo de otra manera: lo escrito era para buscarla.
+      if (step.do === "click") open = open.filter((o) => !(o.suggested && (shows(control.name, o.value) || shows(control.row ?? "", o.value))));
       if (step.do === "fill" || step.do === "choose") entry(step.value, control.value ?? "");
       else if (control.kind === "radio") entry(control.name, control.checked ? control.name : "");
       // Una casilla de una fila elige registros; una del formulario es un dato, y a la vista no queda escrito en ningún lado.
@@ -294,7 +304,13 @@ export function sentValues(results: StepResult[]): SentValue[] {
     if (accepted.length > 0) {
       const bodies = accepted.map((s) => s.body ?? "").flatMap((b) => [b, decode(b)]).map(plain).join(" ");
       // Una lista envía el código de la opción, no su texto.
-      for (const o of open) if (o.value.trim() !== "") out.push({ ...o, by: r, delivered: o.option || bodies.includes(plain(o.value)) });
+      const times = (value: string) => accepted.reduce((n, s) => n + plain(decode(s.body ?? "")).split(plain(value)).length - 1, 0);
+      for (const { suggested, ...o } of open) {
+        if (o.value.trim() === "") continue;
+        // Si otro campo lleva el mismo texto y viajó una sola vez, el que quedó sin elegir de la lista es el que falta.
+        const missed = suggested === true && times(o.value) < open.filter((x) => plain(x.value) === plain(o.value)).length;
+        out.push({ ...o, by: r, delivered: o.option || (!missed && bodies.includes(plain(o.value))) });
+      }
       open = [];
       group += 1;
     } else if (r.before.url !== r.after.url) open = [];
@@ -423,6 +439,9 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
     // La fila de este envío es la que muestra más de sus valores.
     const row = rows.map((r) => ({ r, score: mates.filter((m) => shows(rowText(r.cells), m.value)).length })).sort((a, b) => b.score - a.score)[0];
     const home = row && row.score > 0 ? row.r : undefined;
+    // El mismo texto en dos campos: si este no viajó en el envío, la fila tiene que mostrarlo las dos veces.
+    const twins = mates.filter((m) => !m.mark && plain(m.value) === plain(s.value)).length;
+    if (!s.delivered && twins > 1 && home && home.cells.filter((c) => shows(c, s.value)).length < twins) return { ...s, result: "not-shown" };
     if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
     const same = plain(s.value) === plain(s.previous);
     if (same && after.some((v) => viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };
@@ -461,6 +480,7 @@ function checkExpectation(e: Expectation, changes: Change[], after: View[], scre
     const texts = [
       ...after.flatMap((v) => [...v.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r))), ...v.text, v.fields.map((f) => `${f.name}: ${f.value}`).join(" | ")]),
       ...screen.lists.flatMap((l) => l.rows.map((r) => labelled(l.columns, r.cells))), ...screen.text, ...screen.headings,
+      fieldsOf(screen).map((f) => `${f.name}: ${f.value}`).join(" | "),
     ];
     const seen = texts.some((t) => e.values.every((v) => shows(t, v)));
     if (e.kind === "present" && !seen && e.values.length > 1) {

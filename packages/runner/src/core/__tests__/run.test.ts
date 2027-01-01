@@ -8,10 +8,11 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
+let notes: string[] = [];
 let server: Server;
 let base = "";
 beforeAll(async () => {
@@ -31,6 +32,20 @@ beforeAll(async () => {
         }
         if (req.url === "/people/Zoe") return page(`<h1>Zoe</h1>${mode === "private" ? "<span>Private</span>" : ""}<p>No visits yet</p>`);
         return page(`<a href="/new">New</a><table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table>`);
+      }
+      // La lista no muestra las notas: solo se ven al volver a abrir el formulario, que no tiene dirección propia.
+      if (mode.startsWith("dialog")) {
+        if (req.method === "POST") {
+          const sent = new URLSearchParams(body);
+          const at = Number(sent.get("id"));
+          if (mode !== "dialog-clears") notes[at] = mode === "dialog-loses" ? (notes[at] ?? "") : (sent.get("notes") ?? "");
+          else notes[at] = "";
+          people[at] = sent.get("name") ?? "";
+          return go("/people");
+        }
+        return page(`<table><tr><th>Name</th><th></th></tr>${people.map((p, i) => `<tr><td>${p}</td><td><button type="button" onclick="open_(${i})">Edit</button></td></tr>`).join("")}</table><div id="d"></div>
+          <script>const all = ${JSON.stringify(people.map((name, i) => ({ name, notes: notes[i] ?? "" })))};
+          function open_(i) { d.innerHTML = '<form method="post"><input type="hidden" name="id" value="' + i + '"><label>Name <input name="name" value="' + all[i].name + '"></label><label>Notes <textarea name="notes">' + all[i].notes + '</textarea></label><button>Save</button></form>'; }</script>`);
       }
       // Dos páginas que se enlazan y nunca se ven iguales: muestran cuántas veces se abrieron.
       if (mode === "clock") return page(`<p>Opened ${(saves += 1)} times</p><a href="${req.url === "/people" ? "/visits" : "/people"}">${req.url === "/people" ? "Visits" : "People"}</a>`);
@@ -95,6 +110,7 @@ afterAll(() => void server.close());
 beforeEach(() => {
   mode = "ok";
   people = ["Ana", "Luis"];
+  notes = ["Likes tea", "Allergic to nuts"];
   saves = 0;
 });
 
@@ -200,6 +216,27 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect((await run({ planner: [login, withColor], judge: [ok] })).result.verdict).toBe("success");
     people = ["Ana"];
     expect((await run({ planner: [login, withColor, { steps: [], more: false }], judge: [ok] }, "add Zoe with color red")).result.verdict).toBe("inconclusive");
+  });
+  describe("un formulario abierto sobre la lista, sin dirección propia", () => {
+    const edit = (on: number, value: string, values: string[]) => [login, { steps: [{ do: "click", on: 1 }], more: true }, { steps: [{ do: "fill", on, value }, { do: "click", on: 5 }], more: false, expect: [{ kind: "modified", values }] }];
+    it("vuelve a abrir el registro para ver el dato que la lista no muestra", async () => {
+      mode = "dialog";
+      const { result } = await run({ planner: edit(4, "Likes coffee", ["Ana", "Likes coffee"]), judge: [ok] }, "change the notes of Ana to Likes coffee");
+      expect(result.verdictReason).not.toContain("Comprobación");
+      expect(result.verdict).toBe("success");
+      mode = "dialog-loses";
+      const lost = await run({ planner: edit(4, "Likes milk", ["Ana", "Likes milk"]), judge: [ok] }, "change the notes of Ana to Likes milk");
+      expect(lost.result.verdict).not.toBe("success");
+    });
+    it("nota que se borró un dato que nadie tocó, aunque el registro cambie de nombre", async () => {
+      mode = "dialog";
+      expect((await run({ planner: edit(3, "Anabel", ["Anabel"]), judge: [ok] }, "rename Ana to Anabel")).result.verdict).toBe("success");
+      people = ["Ana", "Luis"];
+      mode = "dialog-clears";
+      const { result } = await run({ planner: edit(3, "Anabel", ["Anabel"]), judge: [ok] }, "rename Ana to Anabel");
+      expect(result.verdict).not.toBe("success");
+      expect(result.verdictReason).toContain('"Notes" dice "" y antes decía "Likes tea"');
+    });
   });
   it("aprueba cuando los datos y la revisión final coinciden", async () => {
     const { result, roles, prompts } = await run({ planner: [login, add], judge: [ok] });
