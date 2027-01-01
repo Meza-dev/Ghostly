@@ -1,8 +1,8 @@
 import type { BrowserContext, Page, Request } from "playwright";
 
-export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean; /** Salió y se cortó sin respuesta. */ failed?: true };
+export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean; /** Salió y se cortó sin respuesta. */ failed?: true; /** Lo cortó la propia página al irse a otra. */ cut?: true };
 
-const SHARED = /^(?:(?:com?|org|net|gov?|gob|edu|ac|mil|ltd|plc|ne|or|nom|ind)\.[a-z]{2}|(?:vercel|netlify|web|firebaseapp|herokuapp|onrender|fly|pages|workers|surge|glitch|github|gitlab|azurewebsites|cloudfront|ngrok|ngrok-free|railway|deno|streamlit|repl|replit|render|trycloudflare|loca|amplifyapp|appspot)\.(?:app|dev|io|com|net|sh|me|co|lt))$/;
+const SHARED = /^(?:(?:a\.run|lovable|ondigitalocean)\.app|supabase\.co|azurestaticapps\.net|s3(?:[.-][\w-]+)?\.amazonaws\.com|(?:[\w-]+\.)?elb\.amazonaws\.com|(?:com?|org|net|gov?|gob|edu|ac|mil|ltd|plc|ne|or|nom|ind)\.[a-z]{2}|(?:vercel|netlify|web|firebaseapp|herokuapp|onrender|fly|pages|workers|surge|glitch|github|gitlab|azurewebsites|cloudfront|ngrok|ngrok-free|railway|deno|streamlit|repl|replit|render|trycloudflare|loca|amplifyapp|appspot)\.(?:app|dev|io|com|net|sh|me|co|lt))$/;
 
 /** Mismo sitio: mismo host, o hermanos bajo el mismo dominio (app.x.com y api.x.com). */
 export function sameSite(url: string, baseUrl: string): boolean {
@@ -78,7 +78,7 @@ export class NetworkWatch {
     target.on("requestfailed", (req) => {
       const item = known.get(req);
       // Cambiar de página corta los pedidos en curso: la app pudo recibirlos igual.
-      if (item && item.status === undefined && !/ERR_ABORTED/.test(req.failure()?.errorText ?? "")) item.failed = true;
+      if (item && item.status === undefined) item[/ERR_ABORTED/.test(req.failure()?.errorText ?? "") ? "cut" : "failed"] = true;
       done(req);
     });
   }

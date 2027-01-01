@@ -115,9 +115,10 @@ export function readPlan(raw: unknown, screen: Screen): { plan: Plan } | { error
  */
 export function mergeExpect(had: Expectation[], next: Expectation[]): Expectation[] {
   if (next.length === 0) return had;
-  const replaces = (n: Expectation, old: Expectation) =>
-    (old.kind === "present" && (n.kind === "present" || n.kind === "added" || n.kind === "modified")) ||
-    ((n.kind === old.kind || (n.kind === "modified" && old.kind !== "absent") || (n.kind === "added" && old.kind === "modified")) && n.values.some((a) => old.values.some((b) => shows(a, b) || shows(b, a))));
+  // Solo lo corrige si habla de lo mismo: el primer valor es el nombre. Compartir la ciudad o el estado no alcanza.
+  const related = (n: Expectation, old: Expectation) =>
+    n.kind === old.kind || (n.kind === "modified" && old.kind !== "absent") || (n.kind === "added" && (old.kind === "modified" || old.kind === "present"));
+  const replaces = (n: Expectation, old: Expectation) => related(n, old) && n.values.some((v) => shows(v, old.values[0] ?? "") || shows(old.values[0] ?? "", v));
   return [...had.filter((old) => !next.some((n) => replaces(n, old))), ...next];
 }
 

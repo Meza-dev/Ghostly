@@ -80,6 +80,37 @@ describe("no aprueba una app rota", { timeout: 60_000 }, () => {
     expect((await run(url, "delete the repository old site", { steps: [go, { action: "click", selector: "#go" }, ...rest] })).ok).toBe(true);
   });
 
+  it("se borró y la app nunca respondió", { timeout: 60_000 }, async () => {
+    const url = await serve((req, _b, res) => (req.method === "POST" ? undefined : send(res, table(["Ana", "Luis", "Eva"], "Name", `<button onclick="fetch('/del',{method:'POST'});this.closest('tr').remove()">Delete</button>`))));
+    expect((await run(url, "delete Luis", { steps: [{ action: "goto", url: "/" }, { action: "click", selector: "tr:has-text('Luis') button" }] })).ok).toBe(false);
+  });
+
+  it("sin IA, la lista que no volvió a cargar no prueba que se borró", async () => {
+    let broken = false;
+    const nav = '<nav><a href="/a">Home</a><a href="/b">Orders</a><a href="/c">Help</a></nav>';
+    const url = await serve((req, _b, res) => {
+      if (req.method === "POST") return (broken = true), back(res);
+      send(res, nav + (broken ? "<p>Something went wrong</p>" : table(["Ana", "Luis", "Eva"], "Name", '<form method="post"><button>Delete</button></form>')));
+    });
+    expect((await run(url, "delete Luis", { steps: [{ action: "goto", url: "/" }, { action: "click", selector: "tr:has-text('Luis') button" }] })).ok).toBe(false);
+  });
+
+  it.each([["el último de la lista", ["Ana", "Luis", "Eva", "Tom", "Sol"], "Sol"], ["un dato de un vecino", ["Ana</td><td>100", "Luis</td><td>200"], "Ana"]])("al agregar se perdió %s", async (_n, start, lost) => {
+    let rows = start;
+    const url = await serve((req, b, res) => (req.method === "POST" ? ((rows = [...rows.filter((r) => r !== "Sol").map((r) => r.replace("100", "")), b.get("v") ?? ""]), back(res)) : send(res, table(rows) + form())));
+    const result = await run(url, "add Zoe", { steps: steps("Zoe") });
+    expect(result.ok).toBe(false);
+    expect(result.verdictReason).toContain(lost);
+  });
+
+  it("sin IA aprueba una búsqueda y un predeterminado que pasa a otro", async () => {
+    const search = await serve((req, _b, res) => send(res, `${table(req.url?.includes("zoe") ? ["Zoe", "Zoe B"] : ["Ana", "Eva"])}<form><label>Find <input id="v" name="q"></label><button id="add">Search</button></form>`));
+    expect((await run(search, "find zoe", { steps: steps("zoe") })).ok).toBe(true);
+    let main = "Ana";
+    const url = await serve((req, _b, res) => (req.method === "POST" ? ((main = "Bob"), back(res)) : send(res, `<table><tr><th>Name</th><th>Use</th><th></th></tr>${["Ana", "Bob", "Eva"].map((n) => `<tr><td>${n}</td><td>${n === main ? "Default" : "Other"}</td><td><form method="post"><button>Make default</button></form></td></tr>`).join("")}</table>`)));
+    expect((await run(url, "make Bob the default", { steps: [{ action: "goto", url: "/" }, { action: "click", selector: "tr:has-text('Bob') button" }] })).ok).toBe(true);
+  });
+
   it("la portada de antes de iniciar sesión puede ser otra", async () => {
     const rows = ["Ana", "Eva"];
     let inside = false;
@@ -150,17 +181,27 @@ it("una clave escrita en un campo de texto no sale en ningún lado", { timeout: 
   for (const r of [byHand, planned]) expect(JSON.stringify([r.events.filter((e) => e.type !== "recon"), r.finalPlan, r.steps, r.verdictReason, r.recipe?.steps])).not.toMatch(/sk-LIVE-(abc123|xyz789)/);
 });
 
+it("tapa una clave corta sin romper los selectores", { timeout: 30_000 }, async () => {
+  const url = await serve((req, _b, res) => (req.method === "POST" ? back(res) : send(res, `<form method="post"><label>PIN <input id="pin" name="a"></label><label>Private key <input id="password" name="b"></label><button id="add">Save</button></form>`)));
+  const result = await run(url, "save the codes", { steps: [{ action: "goto", url: "/" }, { action: "fill", selector: "#pin", value: "731" }, { action: "fill", selector: "#password", value: "password" }, { action: "click", selector: "#add" }] });
+  expect(JSON.stringify(result.events.map((e) => e.payload))).not.toContain('\\"731\\"');
+  expect(JSON.stringify(result.finalPlan)).toContain("#password");
+  expect(JSON.stringify(result.finalPlan)).not.toContain('"value":"password"');
+});
+
 it("un plan nuevo corrige lo esperado sobre lo mismo, pero no lo quita", () => {
   const added = { kind: "added", values: ["Zoe", "Lima"] } as const;
   expect(mergeExpect([{ ...added, values: [...added.values] }], [{ kind: "modified", values: ["Zoe"] }])).toEqual([{ kind: "modified", values: ["Zoe"] }]);
   expect(mergeExpect([{ kind: "removed", values: ["Zoe"] }], [{ kind: "added", values: ["Zoe"] }])).toHaveLength(2);
-  expect(mergeExpect([{ kind: "present", values: ["a"] }], [{ kind: "present", values: ["b"] }])).toEqual([{ kind: "present", values: ["b"] }]);
+  expect(mergeExpect([{ kind: "present", values: ["a"] }], [{ kind: "present", values: ["b"] }])).toHaveLength(2);
+  expect(mergeExpect([{ kind: "added", values: ["Pedro", "Active"] }], [{ kind: "added", values: ["Juan", "Active"] }])).toHaveLength(2);
+  expect(mergeExpect([{ kind: "present", values: ["Ana"] }], [{ kind: "added", values: ["Bob"] }])).toHaveLength(2);
   expect(mergeExpect([{ kind: "absent", values: ["a"] }], [{ kind: "present", values: ["b"] }])).toHaveLength(2);
 });
 
 it("distingue un dato con otro formato de un dato alterado", () => {
-  for (const [text, value] of [["$1,200.50", "1200.50"], ["Balance: -$50.00", "-50"], ["(50)", "-50"], ["“Hola”  mundo", '"Hola" mundo'], ["JOSÉ", "José"], ["011 4444-5555", "+011 4444 5555"]] as const) expect([value, keeps(text, value)]).toEqual([value, true]);
-  for (const [text, value] of [["50", "-50"], ["Jose", "José"], ["10", "10%"], ["A B", "A & B"]] as const) expect([value, keeps(text, value)]).toEqual([value, false]);
+  for (const [text, value] of [["$1,200.50", "1200.50"], ["Balance: -$50.00", "-50"], ["(50)", "-50"], ["“Hola”  mundo", '"Hola" mundo'], ["JOSÉ", "José"], ["+011 4444-5555", "+011 4444 5555"]] as const) expect([value, keeps(text, value)]).toEqual([value, true]);
+  for (const [text, value] of [["50", "-50"], ["Jose", "José"], ["10", "10%"], ["A B", "A & B"], ["Balance -3 | Total 5", "-5"], ["Bob | A-1 - 3 | 5", "-5"], ["54 11", "+54 11"]] as const) expect([value, keeps(text, value)]).toEqual([value, false]);
   expect(shows("2027-04-03", "2027-03-04")).toBe(false);
   expect(shows("Mar 4, 2027 and 03/04/2027", "2027-03-04")).toBe(true);
 });
@@ -169,5 +210,7 @@ it("un número vale en su columna, no en cualquiera de la fila", () => {
   const sent: SentValue[] = [["Name", "Zoe"], ["Qty", "5"]].map(([field = "", value = ""]) => ({ field, value, previous: "", group: 0, delivered: true }));
   const change = (qty: string): Change[] => [{ kind: "added", view: "/", columns: ["Id", "Name", "Qty"], row: ["5", "Zoe", qty] }];
   expect(checkValues(sent, change("0"), []).map((v) => v.result)).toEqual(["found", "different"]);
+  const short: Change[] = [{ kind: "added", view: "/", columns: ["Id", "Name", "Quantity"], row: ["5", "Zoe", "50"] }];
+  expect(checkValues(sent, short, []).map((v) => v.result)).toEqual(["found", "not-shown"]);
   expect(checkValues(sent, change("5.00"), []).map((v) => v.result)).toEqual(["found", "found"]);
 });

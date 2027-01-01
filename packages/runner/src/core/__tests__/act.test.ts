@@ -141,10 +141,10 @@ describe("Actor", () => {
     }
   }, 20_000);
 
-  it("informa un clic sin efecto después de un segundo intento", async () => {
+  it("informa un clic sin efecto, y no lo repite", async () => {
     const a = await open(`<button onclick="window.n=(window.n||0)+1">Nada</button>`);
     expect(await a.perform(click("Nada"))).toMatchObject({ status: "no-effect", detail: '"Nada" no produjo ningún cambio' });
-    expect(await a.page.evaluate(() => (window as unknown as { n: number }).n)).toBe(2);
+    expect(await a.page.evaluate(() => (window as unknown as { n: number }).n)).toBe(1);
   });
 
   it("distingue inexistente, repetido, deshabilitado y opción que no está", async () => {

@@ -1,4 +1,4 @@
-import type { ElementHandle, Page, Route } from "playwright";
+import type { ElementHandle, Page, Request, Route } from "playwright";
 import type { Step } from "../schema.js";
 import { NetworkWatch, settle, type Exchange } from "./network.js";
 import { findControl, newControls, plain, readScreen, targetOf, type Control, type Screen, type Target } from "./screen.js";
@@ -268,7 +268,7 @@ export class Actor {
   private async turnPages(target: Target): Promise<boolean> {
     // Acá solo se busca: un "Siguiente" que manda datos es el de un formulario por partes, no el de una lista.
     const page = this.page;
-    const reads = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) || /"query"|graphql/i.test(route.request().postData() ?? "") && !/mutation\b/i.test(route.request().postData() ?? "") ? route.continue() : route.abort());
+    const reads = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) || this.isReading(route.request()) ? route.continue() : route.abort());
     await page.route("**/*", reads);
     try {
       return await this.turnEach(target);
@@ -276,6 +276,13 @@ export class Actor {
       await page.unroute("**/*", reads).catch(() => undefined);
     }
   }
+  /** Pedidos POST que la página hace sola al cargar: son su forma de leer, y pasar de página los repite. */
+  private readonly loading = new Set<string>();
+  private isReading(req: Request): boolean {
+    const body = req.postData() ?? "";
+    return this.loading.has(`${req.method()} ${new URL(req.url()).pathname}`) || (/"query"\s*:\s*"\s*(\{|query\b)/.test(body) && !/mutation\b/i.test(body));
+  }
+  private acted = false;
   private async turnEach(target: Target): Promise<boolean> {
     const visited = new Set(["1"]);
     const sent0 = this.watch.sent.length;
@@ -295,6 +302,9 @@ export class Actor {
 
   async perform(step: CoreStep): Promise<StepResult> {
     const sentBefore = this.watch.sent.length;
+    const remember = (list: Exchange[]) => list.forEach((s) => this.loading.add(`${s.method} ${new URL(s.url).pathname}`));
+    if (!this.acted) remember(this.watch.sent);
+    this.acted = true;
     const crashesBefore = this.watch.crashes.length;
     const outBefore = this.watch.out;
     this.dialogs = [];
@@ -422,17 +432,8 @@ export class Actor {
         after = (await readScreen(this.page)).screen;
         ({ sent, changed } = effect());
       }
-      // Recién abierta, la página pudo no estar escuchando todavía. Es el único caso en que se repite, y si no salió nada hacia ningún lado.
-      const young = await this.page.evaluate(() => performance.now() < 10_000).catch(() => false);
-      const quiet = () => !changed && this.watch.out === outBefore;
-      if (quiet() && young) {
-        const again = await this.locateNow(targetOf(before, control));
-        if ("control" in again && !again.control.disabled && this.watch.out === outBefore) await again.element.click({ timeout }).catch(() => undefined);
-      }
-      await settle(this.page, this.watch);
-      after = (await readScreen(this.page)).screen;
-      ({ sent, changed } = effect());
-      if (quiet()) failure = { status: "no-effect", detail: `"${control.name}" no produjo ningún cambio` };
+      // No se repite: hay envíos que no se pueden ver (un socket, uno más lento), y quien planea sabe si hace falta otro clic.
+      if (!changed && this.watch.out === outBefore) failure = { status: "no-effect", detail: `"${control.name}" no produjo ningún cambio` };
     }
 
     const crash = this.watch.crashes.slice(crashesBefore).find((c) => c.document || sent.some((s) => s.url === c.url && s.method === c.method));
@@ -446,6 +447,7 @@ export class Actor {
     else if (lost && !failure) failure = { status: "rejected", detail: `El envío a ${lost.method} ${path(lost)} se cortó sin respuesta: no se sabe si la app lo guardó` };
     else if (this.refusedPrompt && !failure) failure = { status: "no-effect", detail: `La app pidió un texto en una ventana del navegador: "${this.dialogs.join(" ")}"` };
 
+    if (step.do === "open") remember(sent);
     const old = new Set(linesOf(before));
     return {
       step: told,

@@ -41,13 +41,14 @@ const click = (name: string, extra: object = {}): CoreStep => ({ do: "click", ta
 async function perform(markup: string, step: CoreStep) {
   const actor = await open(markup);
   const result = await actor.perform(step);
-  await new Promise((ok) => setTimeout(ok, 1_200));
+  await new Promise((ok) => setTimeout(ok, 2_200));
   return { actor, result };
 }
 
 describe("no envía dos veces", { timeout: 30_000 }, () => {
   it.each([
     ["un rato después del clic", `<button onclick="setTimeout(()=>fetch('/save',{method:'POST'}),900)">Save</button>`, "/save"],
+    ["bastante después del clic", `<button onclick="setTimeout(()=>fetch('/late',{method:'POST'}),1900)">Save</button>`, "/late"],
     ["a una API en otro dominio", `<button onclick="fetch('http://localhost:PORT/api',{method:'POST',mode:'no-cors'})">Save</button>`, "/api"],
     ["como aviso sin respuesta", `<button onclick="navigator.sendBeacon('/beacon','x')">Save</button>`, "/beacon"],
   ])("%s", async (_name, markup, url) => {
@@ -86,11 +87,26 @@ describe("solo usa lo que se nombró", { timeout: 30_000 }, () => {
     expect(result.status).toBe("done");
   });
 
-  it.each([["−", "+"], ["★", "✕"], ["Delete account", "Delete"]])("hay %s y se pidió %s", async (have, want) => {
+  it.each([["−", "+"], ["★", "✕"], ["Delete account", "Delete"], ["C", "C++"], ["Zoom -", "Zoom +"]])("hay %s y se pidió %s", async (have, want) => {
     const { result } = await perform(`<button onclick="fetch('/clicked',{method:'POST'})">${have}</button>`, click(want, { kind: "button" }));
     expect(posts).toEqual([]);
     expect(result.status).toBe("missing");
   });
+  const row = (cells: string[], url: string) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}<td><button onclick="fetch('/${url}',{method:'POST'})">Delete</button></td></tr>`;
+  it.each([
+    ["Ana", [["Ana García", "Eva"], ["Bob", "Ana"]], []],
+    ["Margin | 5", [["Margin", "-5"], ["Other", "1"]], []],
+    ["Ana García", [["Ana García<br>ana@x.com", "1"], ["Bob<br>bob@x.com", "2"]], ["/0"]],
+  ])("fila %s", async (wanted, rows, sent) => {
+    await perform(`<table>${rows.map((r, i) => row(r, String(i))).join("")}</table>`, click("Delete", { row: wanted }));
+    expect(posts).toEqual(sent);
+  });
+
+  it("pasa de página aunque la app lea su lista con POST", async () => {
+    await perform(`<table><tbody id="b"></tbody></table><button onclick="load(2)">Next</button><script>const load=(n)=>fetch('/rows',{method:'POST'}).then(()=>b.innerHTML='<tr><td>'+(n===1?'Ana':'Luis')+'</td><td><button onclick="fetch(\\'/del\\',{method:\\'POST\\'})">Delete</button></td></tr>');load(1)</script>`, click("Delete", { row: "Luis" }));
+    expect(posts).toEqual(["/rows", "/rows", "/del"]);
+  });
+
   it("dice a qué se parece", async () => {
     const { result } = await perform(`<button>Delete account</button>`, click("Delete"));
     expect(result.detail).toContain('"Delete account"');
@@ -131,6 +147,7 @@ it("un dato recortado que nadie tocó cuenta como perdido", () => {
 it("los hermanos de un dominio compartido son sitios de otra gente", () => {
   expect(sameSite("https://evil.co.uk/x", "https://shop.co.uk")).toBe(false);
   expect(sameSite("https://other.vercel.app", "https://mine.vercel.app")).toBe(false);
+  for (const host of ["supabase.co", "a.run.app", "azurestaticapps.net", "ondigitalocean.app", "s3.amazonaws.com", "lovable.app"]) expect([host, sameSite(`https://other.${host}`, `https://mine.${host}`)]).toEqual([host, false]);
   expect(sameSite("https://api.shop.co.uk", "https://app.shop.co.uk")).toBe(true);
   expect(sameSite("https://api.x.com", "https://app.x.com")).toBe(true);
 });

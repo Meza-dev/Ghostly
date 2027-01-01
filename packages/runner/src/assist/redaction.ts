@@ -112,7 +112,7 @@ export function redactGoalText(value: string): string {
 
 /** Campos cuyo valor nunca se le muestra al juez, ya separados en palabras. Incluye los nombres en español. */
 const SECRET_FIELD_PATTERN =
-  /pass(?!enger)|pwd|contrase|(?<!palabra )clave|secret|token|credential|api ?key|\b(?:pin|otp|cvv|cvc)\d*\b|card ?number|tarjeta|security ?code|c[oó]digo de seguridad/;
+  /pass(?!enger)|pwd|contrase|(?<!palabra )clave|secret|token|credential|(?:api|private|access|secret|signing|encryption|ssh|licen[sc]e|webhook) ?key|\b(?:pin|otp|cvv|cvc)\d*\b|card ?number|tarjeta|security ?code|c[oó]digo de seguridad/;
 
 /** `#otpCode`, `otp_code` y `[aria-label="OTP code"]` nombran lo mismo: los lleva a `otp code`. */
 function toWords(selector: string): string {

@@ -252,8 +252,8 @@ export function extras(changes: Change[], after: View[], sent: SentValue[], resu
 
 const words = (row: string[]) => row.map((c) => plain(c).replace(/\d+/g, "").replace(/\s+/g, " ").trim());
 /**
- * Registros que nadie tocó y que igual se fueron o cambiaron. Un contador o una hora pueden moverse solos, y una lista
- * que muestra los últimos N pierde el de una punta: eso no cuenta. Sin IA no hay quien juzgue el resto.
+ * Registros que nadie tocó y que igual se fueron o cambiaron. Un contador o una hora pueden moverse solos. Una lista
+ * que muestra los últimos N pierde el de una punta: no cuenta si ese registro se sigue viendo en otra pantalla. Sin IA no hay quien juzgue el resto.
  */
 export function neighbours(pairs: Array<{ from?: View | undefined; to?: View | undefined }>, sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): string[] {
   const mine = (row: string[]) => {
@@ -268,23 +268,28 @@ export function neighbours(pairs: Array<{ from?: View | undefined; to?: View | u
   const out = new Set<string>();
   for (const { from, to } of pairs) {
     if (!from || !to || outside.has(from.key)) continue;
-    for (const c of diffViews(from, to)) {
+    const diff = diffViews(from, to);
+    /** Lo que esta fila dejó de tener y otra pasó a tener: "Predeterminado" es de uno solo. */
+    const moved = (text: string) => diff.some((x) => x.kind === "modified" && x.to.some((v, i) => v !== x.from[i] && plain(v) === plain(text)));
+    for (const c of diff) {
       const touched = (name: string) => results.some((r) => r.control && plain(name).endsWith(plain(r.control.name)));
       if (c.kind === "field" && to.fields.length > 1 && /[\p{L}\d]/u.test(c.from) && c.to.trim() === "" && sent.some((s) => to.fields.some((f) => f.name === s.field && shows(f.value, s.value))) && !touched(c.name)) out.add(`"${c.name}" quedó vacío: decía "${c.from}"`);
       if (c.kind === "modified" && !mine(c.from) && !mine(c.to)) {
         const [was, now] = [words(c.from), words(c.to)];
-        const at = was.findIndex((w, i) => /\p{L}{3}/u.test(w) && w !== now[i]);
+        const at = was.findIndex((w, i) => /\p{L}{3}/u.test(w) && w !== now[i] && !moved(c.from[i] ?? ""));
         if (at >= 0) out.add(`también cambió "${first(c.from)}": "${c.from[at]}" → "${c.to[at] ?? ""}"`);
       }
       // Editar un dato no tiene por qué vaciar otro. Si se vació algo a propósito, ya lo mira la revisión de ese campo.
-      else if (c.kind === "modified" && !results.some((r) => r.step.do === "fill" && r.step.value.trim() === "")) {
-        const at = c.from.findIndex((v, i) => /[\p{L}\d]/u.test(v) && !/[\p{L}\d[]/u.test(c.to[i] ?? "") && !sent.some((s) => s.previous !== "" && shows(v, s.previous)));
+      if (c.kind === "modified" && !results.some((r) => r.step.do === "fill" && r.step.value.trim() === "")) {
+        const at = c.from.findIndex((v, i) => /[\p{L}\d]/u.test(v) && !/[\p{L}\d[]/u.test(c.to[i] ?? "") && !sent.some((s) => s.previous !== "" && shows(v, s.previous)) && !moved(v));
         if (at >= 0) out.add(`"${first(c.from)}" perdió ${c.columns[at] || `el dato ${at + 1}`}: decía "${c.from[at]}"`);
       }
       if (c.kind !== "removed" || mine(c.row) || from.partial || to.partial || !to.lists.some((l) => l.columns === c.columns)) continue;
       const list = from.lists.find((l) => l.rows.includes(c.row))?.rows ?? [];
       const edge = list.length >= 5 && (list[0] === c.row || list.at(-1) === c.row);
-      if (!edge && !handled.some((name) => shows(rowText(c.row), name))) out.add(`también se quitó "${first(c.row)}"`);
+      const name = first(c.row) ?? "";
+      const elsewhere = edge && pairs.some((p) => p.to && p.to !== to && viewTexts(p.to).some((t) => shows(t, name)));
+      if (!elsewhere && !handled.some((name) => shows(rowText(c.row), name))) out.add(`también se quitó "${first(c.row)}"`);
     }
   }
   return [...out];
@@ -316,7 +321,8 @@ export function vanished(results: StepResult[], pairs: Array<{ to?: View | undef
   const rowsOf = (s: Screen) => s.lists.flatMap((l) => l.rows.map((r) => rowText(r.cells)));
   const old = new Set(rowsOf(start));
   const kept = viewTexts(now);
-  return typed.filter((v) => rowsOf(last).some((t) => !old.has(t) && shows(t, v)) && !kept.some((t) => shows(t, v)));
+  // Los resultados de una búsqueda llevan lo escrito en la dirección: no son algo que se haya agregado.
+  return typed.filter((v) => !shows(decode(new URL(last.url).search.replace(/[=&]/g, " ")), v) && rowsOf(last).some((t) => !old.has(t) && shows(t, v)) && !kept.some((t) => shows(t, v)));
 }
 
 /** Los números que se leen en un texto, en formato 1,234.50 o 1.234,50. */
@@ -352,7 +358,12 @@ const exactly = (text: string): string => text.normalize("NFC").toLowerCase().re
 /** El valor aparece sin que se le haya perdido nada. Más estricto que `shows`, que sirve para reconocer de qué se habla. */
 export function keeps(text: string, value: string): boolean {
   if (!shows(text, value)) return false;
-  if (isNumber(value)) return !value.trim().startsWith("-") || /(^|[^\p{L}\d])-\s?\p{Sc}?\s?\d|\(\s?\p{Sc}?\s?\d[\d.,]*\s?\)|\p{Sc}\s?-\s?\d/u.test(exactly(text));
+  if (isNumber(value)) {
+    // El signo tiene que estar en ese número, no en otro del mismo texto.
+    const signed = exactly(text).match(/(?<![\p{L}\d]\s?)-\s?\p{Sc}?\s?\d[\d.,]*|\(\s?\p{Sc}?\s?\d[\d.,]*\s?\)|\p{Sc}\s?-\s?\d[\d.,]*/gu) ?? [];
+    return !value.trim().startsWith("-") || signed.some((n) => shows(n, value));
+  }
+  if (value.trim().startsWith("+") && !text.includes("+")) return false;
   if (/^\d{4}-\d{2}-\d{2}/.test(value) || /^[\d\s()+./-]+$/.test(value)) return true;
   return exactly(text).includes(exactly(value));
 }
@@ -580,6 +591,10 @@ function findValues(sent: SentValue[], changes: Change[], after: View[], results
     if (!s.delivered && twins > 1 && home && home.cells.filter((c) => shows(c, s.value)).length < twins) return { ...s, result: "not-shown" };
     // Un número suelto se repite en otras columnas (el Id, otro total): si la suya está a la vista, vale esa.
     const own = home && isNumber(s.value) ? home.cells.filter((c, i) => plain(home.columns[i] ?? "") === plain(s.field) && /\d/.test(c)) : [];
+    if (own.length === 0 && home && isNumber(s.value) && !fields.some((f) => shows(f, s.value)) && !home.columns.some((c) => plain(c) === plain(s.field))) {
+      const at = home.cells.flatMap((c, i) => (shows(c, s.value) ? [plain(home.columns[i] ?? "")] : []));
+      if (at.length > 0 && at.every((c) => /^(id|no|nro|num|numero|number|code|codigo)$/.test(c))) return { ...s, result: "not-shown" };
+    }
     if (own.length > 0 && !own.some((c) => shows(c, s.value)) && !sent.some((o) => o.group > s.group)) return { ...s, result: "different", seen: own.join(" / ") };
     if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
     const same = plain(s.value) === plain(s.previous);

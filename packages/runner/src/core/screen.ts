@@ -113,14 +113,18 @@ export function targetOf(screen: Screen, control: Control): Target {
   return "problem" in match && match.candidates.includes(control) ? { ...target, nth: match.candidates.indexOf(control) } : target;
 }
 
-const sayRow = (row: string): string[] => row.replace(/\[[x ]\]/g, " ").split("|").map(plain).filter(Boolean);
+/** Signos que cambian de qué se habla y `plain` borra: "C++" no es "C", ni "-5" es "5". */
+const signs = (text: string): string => (text.match(/[+#%&=<>]|(?<=^|\s)[-−–]/g) ?? []).join("").replace(/[−–]/g, "-");
+const sayRow = (row: string): string[] => row.replace(/\[[x ]\]/g, " ").split("|").filter((c) => plain(c)).map((c) => `${plain(c)} ${signs(c.trim())}`.trim());
+/** El nombre y, en la misma celda, su correo: se lo puede nombrar solo por el nombre. */
+const withMail = (cell: string, part: string): boolean => cell.startsWith(`${part} `) && /^\S+@\S+$/.test(cell.slice(part.length + 1));
 /** La fila que se nombró: el texto entero, o datos suyos completos. "Ana" no es "Ana Maria". */
 function isRow(row: string, wanted: string): boolean {
   const [cells, parts] = [sayRow(row), sayRow(wanted)];
-  if (rowName(row) === rowName(wanted)) return true;
+  if (cells.join("|") === parts.join("|")) return true;
   // Un texto recortado no llega a mostrar todos sus datos.
   if (row.length >= 200 || wanted.length >= 200) return ` ${rowName(row)} `.includes(` ${rowName(wanted)} `) || rowName(wanted).startsWith(rowName(row));
-  return parts.length > 0 && parts.every((p) => cells.includes(p));
+  return parts.length > 0 && parts.every((p) => cells.some((c) => c === p || withMail(c, p)));
 }
 
 /** El texto de una fila sin el estado de sus casillas: marcarla no la convierte en otra. */
@@ -149,11 +153,15 @@ export function newControls(before: Screen, now: Screen): Set<number> {
 export function findControl(screen: Screen, target: Target): Match {
   const name = plain(target.name);
   let pool = screen.controls.filter((c) => !target.kind || c.kind === target.kind);
-  const named = (c: Control) => c.name === target.name || (name !== "" && plain(c.name) === name);
+  const named = (c: Control) => c.name === target.name || (name !== "" && plain(c.name) === name && [...signs(target.name)].every((s) => signs(c.name).includes(s)));
   let similar: string[] = [];
   if (target.row) {
     const [row, all] = [rowName(target.row), pool];
+    const wanted = sayRow(target.row)[0] ?? "";
+    const lead = (c: Control) => sayRow(c.row ?? "")[0] ?? "";
     pool = pool.filter((c) => c.row && isRow(c.row, target.row as string));
+    // "Ana" está entera en la fila de Bob, pero hay otra que empieza con "Ana García": no se sabe de cuál se habla.
+    if (!target.row.includes("|") && !pool.some((c) => lead(c) === wanted || withMail(lead(c), wanted)) && all.some((c) => lead(c).startsWith(`${wanted} `) && named(c))) pool = [];
     if (pool.length === 0) similar = [...new Set(all.filter((c) => c.row && named(c) && ` ${rowName(c.row)} `.includes(` ${row} `)).map((c) => `fila "${c.row}"`))];
   }
   const byTestId = target.testId ? pool.filter((c) => c.testId === target.testId) : [];

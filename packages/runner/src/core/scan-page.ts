@@ -126,6 +126,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const inner = innerBody(e);
       for (const n of inner ? [inner] : Array.from((e.shadowRoot ?? e).childNodes)) {
         if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? "");
+        // Un salto de línea separa datos aunque no ocupe lugar.
+        else if (n.nodeName === "BR") parts.push(" ");
         else if (n.nodeType === Node.ELEMENT_NODE && !skip(n as Element) && !["script", "style", "option"].includes(tag(n as Element)) && visible(n as Element)) {
           parts.push(" ");
           go(n as Element);

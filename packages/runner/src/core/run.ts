@@ -104,12 +104,13 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   /** Claves que se escribieron: una comprobación puede nombrarlas aunque el paso las haya ocultado. */
   const hidden = new Set<string>();
   const scrub = <T>(value: T): T => {
-    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => text.replaceAll(h, "[oculto]"), value) as T;
+    // Un valor muy corto está en cualquier lado: solo se tapa donde se lo cita.
+    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => (h.length < 4 ? text.replaceAll(`"${h}"`, '"[oculto]"') : text.replaceAll(h, "[oculto]")), value) as T;
     if (Array.isArray(value)) return value.map(scrub) as T;
-    return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)])) as T) : value;
+    return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === "selector" && typeof v === "string" && [...hidden].every((h) => /^\p{L}*$/u.test(h) || !v.includes(h)) ? v : scrub(v)])) as T) : value;
   };
   const conceal = (step: CoreStep, control?: Control) => {
-    if ("value" in step && step.value.length >= 4 && isSensitive(step, control)) hidden.add(step.value);
+    if ("value" in step && step.value.trim() !== "" && isSensitive(step, control)) hidden.add(step.value);
   };
   const emit = (type: AssistEventType, plain: Record<string, unknown>, stepIndex?: number) => {
     const payload = hidden.size > 0 ? scrub(plain) : plain;
@@ -712,7 +713,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       const named = (text: string) => /\p{L}{3}/u.test(text) && inGoal(goal, text);
       const ended = (p: (typeof pairs)[number]) => gone.has(p.key) && (sent.some((s) => /\p{L}{3}/u.test(s.value) && shows(decode(p.key), s.value)) ||
         ((p.from?.headings ?? []).some(named) && !(p.from?.lists ?? []).some((l) => l.rows.some((row) => wasAsked(row) || named(row.find((c) => /\p{L}{3}/u.test(c)) ?? "")))));
-      const blank = (emptied ? pairs.filter((p) => gutted(p)) : hollow()).filter((p) => !ended(p) && !ownPage(p.from as View)).filter((p) => mine.some((r) => r.sent.length > 0 && !r.before.controls.some((c) => c.secret) && viewKey(r.before.url) === p.key)).map((p) => p.key);
+      const blank = pairs.filter((p) => gutted(p) || (!emptied && hollow().includes(p))).filter((p) => !ended(p) && !ownPage(p.from as View)).filter((p) => mine.some((r) => r.sent.length > 0 && !r.before.controls.some((c) => c.secret) && viewKey(r.before.url) === p.key)).map((p) => p.key);
       if (blank.length > 0) {
         checks.push(`SIN COMPROBAR: ${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`);
         problems.push({ text: `${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`, app: false });
@@ -721,13 +722,17 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       for (const [key, status] of down) bad(`${key} abría antes de empezar y ahora la app responde ${status}`, true);
       const missed = unread.filter((key) => !down.has(key));
       if (missed.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${missed.join(", ")}`);
-      const answered = results.some((r) => r.sent.some((s) => s.status !== undefined && s.status < 400));
+      const answered = results.some((r) => !r.before.controls.some((c) => c.secret) && r.sent.some((s) => s.status !== undefined && s.status < 400));
+      const waiting = mine.find((r) => r.step.do !== "see" && r.sent.some((s) => s.status === undefined && !s.failed && !s.cut) && !r.sent.some((s) => s.status !== undefined && s.status < 400));
+      if (waiting) bad(`la app nunca respondió al envío de "${describeStep(waiting.step, hidesValue(waiting))}"`, false);
       if (!answered) for (const value of vanished(mine, pairs)) bad(`"${value}" apareció en la pantalla, pero no salió ningún envío y al recargar ya no está`, false);
       if (!deps.ask) {
         for (const text of neighbours(pairs, sent, mine, (name) => inGoal(goal, name))) bad(`${text}, y el objetivo no lo pide`, false);
         for (const name of unpicked(mine, changes, after, (x) => inGoal(goal, x))) bad(`se eligió "${name}" y no se ve en lo que quedó guardado`, false);
         // Sin nada guardado ni nada que el plan pidiera ver, que no haya errores no prueba que haya funcionado.
-        const seen = results.some((r) => r.step.do === "see" && r.status === "done") || conditions.some((c) => c.met);
+        const seen = results.some((r) => r.step.do === "see" && r.status === "done") || conditions.some((c) => c.met) ||
+          // Una búsqueda que la app atendió: lo escrito viajó en la dirección de la página que respondió.
+          mine.some((r) => r.step.do !== "fill" && r.before.url !== r.after.url && mine.some((f) => f.step.do === "fill" && shows(decode(new URL(r.after.url).search.replace(/[=&]/g, " ")), f.step.value)));
         if (!answered && changes.length === 0 && !seen && mine.some((r) => r.step.do === "fill" && r.status === "done")) bad("se completaron datos, pero no salió ningún envío y nada cambió: no hay con qué comprobarlo", false);
       }
       if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });
