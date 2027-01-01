@@ -1,7 +1,7 @@
 import type { CoreStep, StepResult } from "./act.js";
 import { linesOf } from "./act.js";
 import { plain, type Screen } from "./screen.js";
-import { fieldsOf, shows, viewKey, type View } from "./verify.js";
+import { fieldsOf, keeps, shows, viewKey, type View } from "./verify.js";
 
 type Fields = View["fields"];
 /** Un registro que se editó en un formulario abierto sobre su lista. Ese formulario no tiene dirección propia: no se puede recargar. */
@@ -85,6 +85,6 @@ export function compareFields(edited: Edited, now: Fields): Reopened | undefined
   if (!loaded || !edited.fields.every((f) => f.typed === undefined || pairs.some((p) => p.name === f.name))) return undefined;
   return {
     columns: pairs.map((p) => p.name), from: pairs.map((p) => p.was), to: pairs.map((p) => p.now),
-    lost: pairs.filter((p) => p.typed === undefined && p.was !== "" && !same(p.was, p.now)).map(({ name, was, now: value }) => ({ name, was, now: value })),
+    lost: pairs.filter((p) => p.typed === undefined && p.was !== "" && !(keeps(p.was, p.now) && keeps(p.now, p.was))).map(({ name, was, now: value }) => ({ name, was, now: value })),
   };
 }

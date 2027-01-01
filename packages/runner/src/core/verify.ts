@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from "playwright";
 import { nextPageControl, screenKey, type StepResult } from "./act.js";
 import { NetworkWatch, settle } from "./network.js";
-import { plain, readScreen, type DataList, type Screen } from "./screen.js";
+import { newControls, plain, readScreen, type DataList, type Screen } from "./screen.js";
 
 /** Los datos de una dirección, leídos en una pestaña aparte y recién cargada. */
 export type View = {
@@ -32,7 +32,8 @@ export type SentValue = { field: string; value: string; previous: string; group:
   place?: string };
 export type ValueCheck = SentValue & {
   /** `replaced`: ya no se ve, pero hubo otro envío después que pudo cambiarlo a propósito. */
-  result: "found" | "different" | "not-shown" | "replaced";
+  /** `altered`: se ve casi igual, pero le falta una tilde, un signo o un símbolo de lo que se envió. */
+  result: "found" | "different" | "not-shown" | "replaced" | "altered";
   seen?: string;
 };
 
@@ -249,6 +250,75 @@ export function extras(changes: Change[], after: View[], sent: SentValue[], resu
   return { repeated: [...repeated], alsoGone: [...new Set(alsoGone)], again: [...new Set(again)] };
 }
 
+const words = (row: string[]) => row.map((c) => plain(c).replace(/\d+/g, "").replace(/\s+/g, " ").trim());
+/**
+ * Registros que nadie tocó y que igual se fueron o cambiaron. Un contador o una hora pueden moverse solos, y una lista
+ * que muestra los últimos N pierde el de una punta: eso no cuenta. Sin IA no hay quien juzgue el resto.
+ */
+export function neighbours(pairs: Array<{ from?: View | undefined; to?: View | undefined }>, sent: SentValue[], results: StepResult[], asked: (name: string) => boolean): string[] {
+  const mine = (row: string[]) => {
+    const name = first(row) ?? "";
+    return name === "" || asked(name) || sent.some((s) => !s.mark && (shows(rowText(row), s.value) || (s.previous !== "" && shows(rowText(row), s.previous)))) || results.some((r) => r.control?.row !== undefined && shows(r.control.row, name));
+  };
+  /** Lo que el objetivo nombra y se apretó: borrar un proyecto también se lleva las filas que dicen de qué proyecto son. */
+  const handled = results.flatMap((r) => (r.control && /\p{L}{3}/u.test(r.control.name) && asked(r.control.name) ? [r.control.name] : []));
+  // Lo que se vio antes de iniciar sesión era la pantalla de cualquiera: que después sea otra no es una pérdida.
+  const login = results.reduce((at, r, i) => (r.before.controls.some((c) => c.secret) ? i : at), -1);
+  const outside = new Set(results.slice(0, login + 1).map((r) => viewKey(r.before.url)));
+  const out = new Set<string>();
+  for (const { from, to } of pairs) {
+    if (!from || !to || outside.has(from.key)) continue;
+    for (const c of diffViews(from, to)) {
+      const touched = (name: string) => results.some((r) => r.control && plain(name).endsWith(plain(r.control.name)));
+      if (c.kind === "field" && to.fields.length > 1 && /[\p{L}\d]/u.test(c.from) && c.to.trim() === "" && sent.some((s) => to.fields.some((f) => f.name === s.field && shows(f.value, s.value))) && !touched(c.name)) out.add(`"${c.name}" quedó vacío: decía "${c.from}"`);
+      if (c.kind === "modified" && !mine(c.from) && !mine(c.to)) {
+        const [was, now] = [words(c.from), words(c.to)];
+        const at = was.findIndex((w, i) => /\p{L}{3}/u.test(w) && w !== now[i]);
+        if (at >= 0) out.add(`también cambió "${first(c.from)}": "${c.from[at]}" → "${c.to[at] ?? ""}"`);
+      }
+      // Editar un dato no tiene por qué vaciar otro. Si se vació algo a propósito, ya lo mira la revisión de ese campo.
+      else if (c.kind === "modified" && !results.some((r) => r.step.do === "fill" && r.step.value.trim() === "")) {
+        const at = c.from.findIndex((v, i) => /[\p{L}\d]/u.test(v) && !/[\p{L}\d[]/u.test(c.to[i] ?? "") && !sent.some((s) => s.previous !== "" && shows(v, s.previous)));
+        if (at >= 0) out.add(`"${first(c.from)}" perdió ${c.columns[at] || `el dato ${at + 1}`}: decía "${c.from[at]}"`);
+      }
+      if (c.kind !== "removed" || mine(c.row) || from.partial || to.partial || !to.lists.some((l) => l.columns === c.columns)) continue;
+      const list = from.lists.find((l) => l.rows.includes(c.row))?.rows ?? [];
+      const edge = list.length >= 5 && (list[0] === c.row || list.at(-1) === c.row);
+      if (!edge && !handled.some((name) => shows(rowText(c.row), name))) out.add(`también se quitó "${first(c.row)}"`);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Opciones de un menú que se eligieron con un clic antes de guardar (una etiqueta, un responsable) y no se ven en lo que
+ * quedó. Un clic que abre algo no es una elección: trae controles nuevos.
+ */
+export function unpicked(results: StepResult[], changes: Change[], after: View[], asked: (name: string) => boolean): string[] {
+  const fresh = changes.flatMap((c) => (c.kind === "added" ? c.row : c.kind === "modified" ? c.to : c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
+  return results.flatMap((r, i) => {
+    const name = r.control?.name ?? "";
+    const chosen = r.step.do === "click" && r.status === "done" && r.control?.row === undefined && r.sent.length === 0 && viewKey(r.before.url) === viewKey(r.after.url) && /\p{L}{3}/u.test(name) && asked(name) && newControls(r.before, r.after).size === 0;
+    const by = chosen ? results.slice(i + 1).find((x) => viewKey(x.before.url) === viewKey(r.after.url) && x.sent.some((s) => s.status !== undefined && s.status < 400)) : undefined;
+    if (!by) return [];
+    const record = reachedAfter(by, results, after).flatMap((v) => [...viewTexts(v), ...(v.names ?? [])]);
+    return [...fresh, ...record].some((t) => shows(t, name)) ? [] : [name];
+  });
+}
+
+/** Filas que aparecieron en la pantalla con lo que se escribió y ya no están al recargarla: nunca se guardaron. */
+export function vanished(results: StepResult[], pairs: Array<{ to?: View | undefined }>): string[] {
+  const typed = results.flatMap((r) => (r.status === "done" && r.step.do === "fill" && !r.control?.secret && /\p{L}{3}|\d{2}/u.test(r.step.value) ? [r.step.value] : []));
+  const last = results.at(-1)?.after;
+  const start = results.find((r) => last && viewKey(r.before.url) === viewKey(last.url))?.before;
+  const now = last && pairs.find((p) => p.to?.key === viewKey(last.url))?.to;
+  if (!last || !start || !now) return [];
+  const rowsOf = (s: Screen) => s.lists.flatMap((l) => l.rows.map((r) => rowText(r.cells)));
+  const old = new Set(rowsOf(start));
+  const kept = viewTexts(now);
+  return typed.filter((v) => rowsOf(last).some((t) => !old.has(t) && shows(t, v)) && !kept.some((t) => shows(t, v)));
+}
+
 /** Los números que se leen en un texto, en formato 1,234.50 o 1.234,50. */
 function numbersIn(text: string): number[] {
   return (text.match(/\d[\d.,]*/g) ?? []).flatMap((raw) => {
@@ -269,10 +339,22 @@ export function shows(text: string, value: string): boolean {
   const date = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (date) {
     const [, y, m, d] = date.map(Number);
-    const parts = (text.match(/\d+/g) ?? []).map(Number);
+    // Una fecha escrita con el año adelante tiene un solo orden: si es otra, sus números no cuentan.
+    const rest = text.replace(/\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/g, (all, yy, mm, dd) => (Number(yy) === y && Number(mm) === m && Number(dd) === d ? all : " "));
+    const parts = (rest.match(/\d+/g) ?? []).map(Number);
     if (text.includes(value) || [y, m, d].every((n) => parts.includes(n as number) || (n === y && parts.includes((y as number) % 100)))) return true;
   }
   return ` ${plain(text)} `.includes(` ${plain(value)} `);
+}
+
+/** Mayúsculas, espacios y comillas son formato; una tilde, un signo o un símbolo son parte del dato. */
+const exactly = (text: string): string => text.normalize("NFC").toLowerCase().replace(/[“”«»]/g, '"').replace(/[‘’]/g, "'").replace(/[‐-―−]/g, "-").replace(/\s+/g, " ").trim();
+/** El valor aparece sin que se le haya perdido nada. Más estricto que `shows`, que sirve para reconocer de qué se habla. */
+export function keeps(text: string, value: string): boolean {
+  if (!shows(text, value)) return false;
+  if (isNumber(value)) return !value.trim().startsWith("-") || /(^|[^\p{L}\d])-\s?\p{Sc}?\s?\d|\(\s?\p{Sc}?\s?\d[\d.,]*\s?\)|\p{Sc}\s?-\s?\d/u.test(exactly(text));
+  if (/^\d{4}-\d{2}-\d{2}/.test(value) || /^[\d\s()+./-]+$/.test(value)) return true;
+  return exactly(text).includes(exactly(value));
 }
 
 export const decode = (body: string): string => {
@@ -473,8 +555,18 @@ function checkMark(s: SentValue, mates: SentValue[], changes: Change[], after: V
   return { ...s, result: "not-shown" };
 }
 
-/** Cada valor enviado tiene que verse en los datos que cambiaron. */
+/** Cada valor enviado tiene que verse en los datos que cambiaron, y tal como se envió. */
 export function checkValues(sent: SentValue[], changes: Change[], after: View[], results: StepResult[] = []): ValueCheck[] {
+  const gone = changes.flatMap((c) => (c.kind === "removed" ? [rowText(c.row)] : []));
+  const texts = [...changes.flatMap((c) => (c.kind === "added" ? [rowText(c.row)] : c.kind === "modified" ? [rowText(c.to)] : c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : [])), ...after.flatMap((v) => [...viewTexts(v), ...(v.names ?? [])])];
+  return findValues(sent, changes, after, results).map((v): ValueCheck => {
+    if (v.mark || v.result !== "found" || gone.some((t) => shows(t, v.value)) || texts.some((t) => keeps(t, v.value))) return v;
+    const seen = texts.find((t) => shows(t, v.value));
+    return seen === undefined ? v : { ...v, result: "altered", seen };
+  });
+}
+
+function findValues(sent: SentValue[], changes: Change[], after: View[], results: StepResult[]): ValueCheck[] {
   const rows = changes.flatMap((c) => (c.kind === "added" ? [{ columns: c.columns, cells: c.row }] : c.kind === "modified" ? [{ columns: c.columns, cells: c.to }] : []));
   const fields = changes.flatMap((c) => (c.kind === "field" ? [c.to] : c.kind === "text" ? c.to : []));
   return sent.map((s): ValueCheck => {
@@ -486,6 +578,9 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
     // El mismo texto en dos campos: si este no viajó en el envío, la fila tiene que mostrarlo las dos veces.
     const twins = mates.filter((m) => !m.mark && plain(m.value) === plain(s.value)).length;
     if (!s.delivered && twins > 1 && home && home.cells.filter((c) => shows(c, s.value)).length < twins) return { ...s, result: "not-shown" };
+    // Un número suelto se repite en otras columnas (el Id, otro total): si la suya está a la vista, vale esa.
+    const own = home && isNumber(s.value) ? home.cells.filter((c, i) => plain(home.columns[i] ?? "") === plain(s.field) && /\d/.test(c)) : [];
+    if (own.length > 0 && !own.some((c) => shows(c, s.value)) && !sent.some((o) => o.group > s.group)) return { ...s, result: "different", seen: own.join(" / ") };
     if ((home && shows(rowText(home.cells), s.value)) || fields.some((f) => shows(f, s.value))) return { ...s, result: "found" };
     const same = plain(s.value) === plain(s.previous);
     if (same && after.some((v) => viewTexts(v).some((t) => shows(t, s.value)))) return { ...s, result: "found" };

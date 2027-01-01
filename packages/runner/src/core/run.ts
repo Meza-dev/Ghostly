@@ -9,11 +9,11 @@ import type { Step } from "../schema.js";
 import type { StepOutcome } from "../run.js";
 import { Actor, linesOf, nextPageControl, screenKey, type CoreStep, type StepResult } from "./act.js";
 import { sameSite } from "./network.js";
-import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeStep, EXPECT_SYSTEM_PROMPT, hidesValue, PLANNER_SYSTEM_PROMPT, readExpect, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
+import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeStep, EXPECT_SYSTEM_PROMPT, hidesValue, isSensitive, mergeExpect, PLANNER_SYSTEM_PROMPT, readExpect, readPlan, readReview, REVIEWER_SYSTEM_PROMPT, type Plan, type Review } from "./plan.js";
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { compareFields, editedRecords, rowAfter, type Edited, type Reopened } from "./reopen.js";
-import { checkExpectations, extras, fieldsOf, isHollow, rowStillOld, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, extras, fieldsOf, isHollow, rowStillOld, stillOld, suggestions, leftItsList, unpicked, vanished, redone, checkValues, decode, describeChange, diffViews, neighbours, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -49,9 +49,8 @@ function controlFor(step: CoreStep, screen: Screen): Control | undefined {
 }
 /** Un campo que todavía no se ve podría ser una contraseña: hasta saberlo, su valor no se informa. */
 const hides = (step: CoreStep, screen: Screen): boolean => {
-  if ("secret" in step && step.secret) return true;
   const control = controlFor(step, screen);
-  return control ? control.secret === true : step.do === "fill";
+  return isSensitive(step, control) || (!control && step.do === "fill");
 };
 function toStep(step: CoreStep, control?: Control, hide = control?.secret === true): Step {
   if (step.do === "press") return { action: "press", key: step.key };
@@ -102,7 +101,18 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   const results: StepResult[] = [];
   const aiCalls: Record<AskRole, number> = { planner: 0, judge: 0 };
   let seq = 0;
-  const emit = (type: AssistEventType, payload: Record<string, unknown>, stepIndex?: number) => {
+  /** Claves que se escribieron: una comprobación puede nombrarlas aunque el paso las haya ocultado. */
+  const hidden = new Set<string>();
+  const scrub = <T>(value: T): T => {
+    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => text.replaceAll(h, "[oculto]"), value) as T;
+    if (Array.isArray(value)) return value.map(scrub) as T;
+    return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrub(v)])) as T) : value;
+  };
+  const conceal = (step: CoreStep, control?: Control) => {
+    if ("value" in step && step.value.length >= 4 && isSensitive(step, control)) hidden.add(step.value);
+  };
+  const emit = (type: AssistEventType, plain: Record<string, unknown>, stepIndex?: number) => {
+    const payload = hidden.size > 0 ? scrub(plain) : plain;
     events.push({ seq: seq++, type, at: new Date().toISOString(), ...(stepIndex !== undefined ? { stepIndex } : {}), payload });
     deps.log?.(`assist/${type}`, { stepIndex, ...payload });
   };
@@ -216,9 +226,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       if (step.do === "click" || step.do === "press") await baselines();
       const index = results.length;
       const planned = controlFor(step, screen);
+      conceal(step, planned);
       emit("step_start", { step: toStep(step, planned, hides(step, screen)), description: describeStep(step, hides(step, screen)) }, index);
       const result = await actor.perform(step);
       results.push(result);
+      conceal(result.step, result.control);
       if (result.sent.length > 0) {
         changed = true;
         fresh.clear();
@@ -235,7 +247,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
       const ok = result.status === "done";
       const shown = toStep(step, result.control, hidesValue(result));
-      outcomes.push({ index, action: shown.action, ok, ...(ok ? {} : { error: result.detail }), ...(screenshotPath ? { screenshotPath } : {}) });
+      outcomes.push({ index, action: shown.action, ok, ...(ok ? {} : { error: scrub(result.detail) }), ...(screenshotPath ? { screenshotPath } : {}) });
       const description = describeStep(step, hidesValue(result));
       emit(ok ? "step_success" : "step_failure", { step: shown, description, ...(ok ? {} : { error: result.detail, status: result.status }), ...(screenshotPath ? { screenshotPath } : {}) }, index);
       return result;
@@ -322,7 +334,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       for (;;) {
         const next = await plan(why, spent);
         spent = undefined;
-        if (next.expect.length > 0) expect = next.expect;
+        expect = mergeExpect(expect, next.expect);
         emit("plan_chunk", { steps: next.steps.map((s) => ({ ...toStep(s, controlFor(s, screen), hides(s, screen)), description: describeStep(s, hides(s, screen)) })), hasMore: next.more, reason: why });
         if (next.blocked) {
           // La pantalla pudo terminar de cargar mientras la IA respondía: lo que dice ya no vale.
@@ -507,7 +519,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
      */
     const reopen = async (mine: StepResult[]) => {
       const out: Array<{ edited: Edited; result: Reopened }> = [];
-      const records = editedRecords(mine).slice(-3);
+      const records = editedRecords(mine).slice(-10);
       if (records.length === 0) return out;
       const target = actor.page;
       const back = target.url();
@@ -552,7 +564,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       ? ask("planner", EXPECT_SYSTEM_PROMPT, buildExpectPrompt(goal, written, screen, isSecret)).then((raw) => ({ list: readExpect(raw) }), (error: unknown) => ({ error }))
       : undefined;
 
-    type Facts = { unseen: string[]; changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[] };
+    type Facts = { unseen: string[]; changes: Change[]; checks: string[]; problems: Array<{ text: string; app: boolean }>; after: View[]; /** Se ve hecho todo lo que se esperaba. */ proven: boolean };
     /** Lo que ya se había hecho y no quedó, según la revisión anterior: si hay que repetirlo, la falla no se tapa. */
     let lost: string[] = [];
     let retryFrom = 0;
@@ -573,13 +585,27 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       if (wanted && "error" in wanted) throw wanted.error;
       if (wanted && expect.length === 0) expect = wanted.list;
       const pairs = await Promise.all(Array.from(before, async ([key, b]) => ({ key, from: await b.view, to: await readView(ctx, b.url, input.baseUrl) })));
+      /** Pantallas que antes abrían y ahora dan error. */
+      const down = new Map<string, number>();
+      const gone = new Set<string>();
       for (const p of pairs) {
         if (p.to || !p.from) continue;
         // La sesión puede vivir solo en la pestaña principal: se recarga ahí.
-        await actor.page.goto(p.from.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+        const response = await actor.page.goto(p.from.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
         const seen = await actor.look();
+        // Que una ficha ya no exista es un dato (se la borró); un error o una pantalla que no abre, no.
+        if (!response || (response.status() >= 400 && ![404, 410].includes(response.status()))) {
+          if (response && response.status() >= 500) down.set(p.key, response.status());
+          continue;
+        }
+        if (response.status() >= 400) gone.add(p.key);
         if (viewKey(seen.url) === p.key) p.to = viewFromScreen(seen, nextPageControl(seen, new Set(["1"])) !== undefined);
       }
+      /** Se borró lo único que tenía la lista: que la pantalla quede casi vacía es lo correcto. */
+      const wasAsked = (row: string[]) => expect.some((e) => e.kind === "removed" && e.values.some((x) => shows(row.join(" | "), x))) || results.some((r) => r.control?.row !== undefined && shows(r.control.row, row.find(Boolean) ?? ""));
+      const onlyAsked = (v: View) => v.lists.flatMap((l) => l.rows).every(wasAsked);
+      /** Se borró algo y de la lista no quedó ni lo que nadie pidió borrar: no prueba nada. */
+      const gutted = (p: (typeof pairs)[number]) => p.from && p.to && p.to.lists.length === 0 && p.from.lists.some((l) => l.rows.length > 0 && l.rows.every((row) => wasAsked(row) || !viewTexts(p.to as View).concat(p.to?.names ?? []).some((t) => shows(t, row.find(Boolean) ?? "")))) && !onlyAsked(p.from);
       const hollow = () => pairs.filter((p) => p.from && p.to && isHollow(p.from, p.to));
       for (let i = 0; i < 3 && hollow().length > 0; i += 1) {
         await actor.page.waitForTimeout(700);
@@ -642,6 +668,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         }
         if (v.result === "found") checks.push(`BIEN: "${v.field}" quedó con "${v.value}"`);
         else if (v.result === "replaced") checks.push(`SIN COMPROBAR: "${v.field}" se envió con "${v.value}"${v.seen ? ` y ahora muestra "${v.seen}"` : ""}; hubo otro envío después`);
+        else if (v.result === "altered") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${(v.seen ?? "").slice(0, 200)}": se parece, pero no es lo mismo`, false);
         else if (v.result === "different") bad(`se envió "${v.field}" = "${v.value}" y la app muestra "${v.seen}"`, true);
         // Un color o un código que el objetivo no menciona no decide si se cumplió.
         else if (v.delivered && proven && (!asked(v) || onlyGone)) checks.push(`REVISAR: "${v.field}" = "${v.value}" se envió${onlyGone ? "" : " sin que el objetivo lo pida"}, y ninguna pantalla recorrida lo muestra`);
@@ -678,17 +705,35 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       // Si solo había que mirar, que nada cambie es lo correcto: lo que salió lo mandó la app por su cuenta.
       else if (accepted && changes.length === 0 && !(sent.length === 0 && expect.length > 0 && expect.every((e) => e.kind === "present" || e.kind === "absent"))) bad("la app aceptó el envío, pero después de recargar los datos están igual que antes", true);
       // Donde se guardó hay que volver a ver el registro, salvo que se lo haya borrado.
-      const blank = expect.some((e) => e.kind === "removed") ? [] : hollow().filter((p) => mine.some((r) => r.sent.length > 0 && !r.before.controls.some((c) => c.secret) && viewKey(r.before.url) === p.key)).map((p) => p.key);
+      const emptied = expect.some((e) => e.kind === "removed");
+      // La ficha de lo que se borró ya no existe: que no cargue es lo correcto.
+      const ownPage = (v: View) => changes.some((c) => c.kind === "removed" && (v.headings ?? []).some((h) => shows(h, c.row.find((x) => /\p{L}{3}/u.test(x)) ?? "\0") || (/\p{L}{3}/u.test(h) && shows(c.row.join(" | "), h))));
+      // Un 404 vale si la página era del registro que se nombró; si era una lista con ese registro adentro, es la lista la que no abre.
+      const named = (text: string) => /\p{L}{3}/u.test(text) && inGoal(goal, text);
+      const ended = (p: (typeof pairs)[number]) => gone.has(p.key) && (sent.some((s) => /\p{L}{3}/u.test(s.value) && shows(decode(p.key), s.value)) ||
+        ((p.from?.headings ?? []).some(named) && !(p.from?.lists ?? []).some((l) => l.rows.some((row) => wasAsked(row) || named(row.find((c) => /\p{L}{3}/u.test(c)) ?? "")))));
+      const blank = (emptied ? pairs.filter((p) => gutted(p)) : hollow()).filter((p) => !ended(p) && !ownPage(p.from as View)).filter((p) => mine.some((r) => r.sent.length > 0 && !r.before.controls.some((c) => c.secret) && viewKey(r.before.url) === p.key)).map((p) => p.key);
       if (blank.length > 0) {
         checks.push(`SIN COMPROBAR: ${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`);
         problems.push({ text: `${blank.join(", ")}, donde se guardó, no terminó de cargar al volver a abrirla`, app: false });
       }
       const unread = pairs.filter((p) => !p.to).map((p) => p.key);
-      if (unread.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${unread.join(", ")}`);
+      for (const [key, status] of down) bad(`${key} abría antes de empezar y ahora la app responde ${status}`, true);
+      const missed = unread.filter((key) => !down.has(key));
+      if (missed.length > 0) checks.push(`SIN COMPROBAR: no se pudo volver a leer ${missed.join(", ")}`);
+      const answered = results.some((r) => r.sent.some((s) => s.status !== undefined && s.status < 400));
+      if (!answered) for (const value of vanished(mine, pairs)) bad(`"${value}" apareció en la pantalla, pero no salió ningún envío y al recargar ya no está`, false);
+      if (!deps.ask) {
+        for (const text of neighbours(pairs, sent, mine, (name) => inGoal(goal, name))) bad(`${text}, y el objetivo no lo pide`, false);
+        for (const name of unpicked(mine, changes, after, (x) => inGoal(goal, x))) bad(`se eligió "${name}" y no se ve en lo que quedó guardado`, false);
+        // Sin nada guardado ni nada que el plan pidiera ver, que no haya errores no prueba que haya funcionado.
+        const seen = results.some((r) => r.step.do === "see" && r.status === "done") || conditions.some((c) => c.met);
+        if (!answered && changes.length === 0 && !seen && mine.some((r) => r.step.do === "fill" && r.status === "done")) bad("se completaron datos, pero no salió ningún envío y nada cambió: no hay con qué comprobarlo", false);
+      }
       if (accepted && after.length === 0) problems.push({ text: "no se pudo volver a leer ninguna pantalla", app: false });
       emit("victory_check", { horizon: 0, configured: expect.length > 0, met: problems.length === 0, checks, changes: changes.map(describeChange) });
       const unseen = [...values.filter((v) => !v.mark && (v.result === "not-shown" || v.result === "different") && !shown.has(v)).map((v) => v.value), ...expected.flatMap((e) => (e.result === "met" ? [] : e.unseen.filter((v) => v !== e.values[0])))];
-      return { unseen, changes, checks, problems, after };
+      return { unseen, changes, checks, problems, after, proven };
     };
 
     const review = async (facts: Facts, stopped: string): Promise<Review | undefined> => {
@@ -734,6 +779,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         break;
       }
       const final = await review(facts, stopped);
+      checkpoint();
       const problems = facts.problems.map((p) => p.text).join("; ");
       // Un plan que se siguió entero no se completa con pasos que nadie escribió: se informa qué le falta.
       const asWritten = written !== undefined && broken.length === 0;
@@ -760,6 +806,11 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         verdict = "inconclusive";
         reason += ` No se aprueba porque la corrida se cortó antes de terminar el plan. ${stopped}`;
       }
+      // Cortada a mitad de camino, solo se aprueba si los datos muestran que ya estaba todo hecho.
+      if (verdict === "success" && !written && limit && !facts.proven) {
+        verdict = "inconclusive";
+        reason += ` No se aprueba porque la corrida se cortó antes de terminar. ${stopped}`;
+      }
       if (verdict === "success" && !written) recipe = buildRecipe(goal, results.filter((r) => !lookSteps.has(r)), expect, lastLook, facts.changes);
       break;
     }
@@ -776,7 +827,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   }
 
   const ok = verdict === "success";
-  const verdictReason = redactOrTruncateText(redactSecretValues(reason)) || undefined;
+  const verdictReason = redactOrTruncateText(redactSecretValues(scrub(reason))) || undefined;
   const finalPlan = results.filter((r) => r.status === "done").map((r) => toStep(r.step, r.control, hidesValue(r)));
   emit("judge_verdict", { reason: stopReason, verdict, confidence: verdict === "inconclusive" ? "low" : "high", summary: verdictReason });
   emit("run_end", { ok, durationMs: Date.now() - started, totalSteps: outcomes.length, failedSteps: outcomes.filter((o) => !o.ok).length, verdict, verdictReason, finalPlan, aiCalls, engine: "v3" });

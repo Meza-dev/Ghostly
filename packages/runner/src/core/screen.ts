@@ -113,10 +113,21 @@ export function targetOf(screen: Screen, control: Control): Target {
   return "problem" in match && match.candidates.includes(control) ? { ...target, nth: match.candidates.indexOf(control) } : target;
 }
 
+const sayRow = (row: string): string[] => row.replace(/\[[x ]\]/g, " ").split("|").map(plain).filter(Boolean);
+/** La fila que se nombró: el texto entero, o datos suyos completos. "Ana" no es "Ana Maria". */
+function isRow(row: string, wanted: string): boolean {
+  const [cells, parts] = [sayRow(row), sayRow(wanted)];
+  if (rowName(row) === rowName(wanted)) return true;
+  // Un texto recortado no llega a mostrar todos sus datos.
+  if (row.length >= 200 || wanted.length >= 200) return ` ${rowName(row)} `.includes(` ${rowName(wanted)} `) || rowName(wanted).startsWith(rowName(row));
+  return parts.length > 0 && parts.every((p) => cells.includes(p));
+}
+
 /** El texto de una fila sin el estado de sus casillas: marcarla no la convierte en otra. */
 const rowName = (row: string): string => plain(row.replace(/\[[x ]\]/g, " "));
 
-export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[] };
+/** `similar`: no es lo que se pidió, pero se parece. Nunca se usa sin que lo elijan. */
+export type Match = { control: Control } | { problem: "missing" | "ambiguous"; candidates: Control[]; similar?: string[] };
 
 // Sin la sección: recién se anota cuando aparece otro igual.
 const looksLike = (c: Control) => `${c.kind}|${c.name}|${c.row ?? ""}`;
@@ -137,34 +148,44 @@ export function newControls(before: Screen, now: Screen): Set<number> {
 /** Busca un control por lo que se ve. Nunca elige entre dos posibles. */
 export function findControl(screen: Screen, target: Target): Match {
   const name = plain(target.name);
-  const row = target.row ? rowName(target.row) : "";
   let pool = screen.controls.filter((c) => !target.kind || c.kind === target.kind);
+  const named = (c: Control) => c.name === target.name || (name !== "" && plain(c.name) === name);
+  let similar: string[] = [];
+  if (target.row) {
+    const [row, all] = [rowName(target.row), pool];
+    pool = pool.filter((c) => c.row && isRow(c.row, target.row as string));
+    if (pool.length === 0) similar = [...new Set(all.filter((c) => c.row && named(c) && ` ${rowName(c.row)} `.includes(` ${row} `)).map((c) => `fila "${c.row}"`))];
+  }
   const byTestId = target.testId ? pool.filter((c) => c.testId === target.testId) : [];
   if (byTestId.length === 1 && byTestId[0]) return { control: byTestId[0] };
-  if (row) pool = pool.filter((c) => c.row && ` ${rowName(c.row)} `.includes(` ${row} `));
   if (target.loose) pool = pool.filter((c) => c.row === undefined);
   if (target.known) {
     const old = [...target.known];
-    const named = pool.filter((c) => plain(c.name) === name);
+    const same = pool.filter(named);
     // Lo nuevo puede traer texto de más: "House, press enter to select".
     pool = pool.filter((c) => {
       if (!mentions(c, target.name)) return false;
       const at = old.indexOf(looksLike(c));
       if (at >= 0) old.splice(at, 1);
       // Un botón que cambió de nombre no es uno nuevo: "Close" pasa a "Close with comment" al escribir, y "Comment" sigue ahí.
-      return at < 0 && (plain(c.name) === name || (plain(c.name).startsWith(`${name} `) && !named.some((n) => n.kind === c.kind)));
+      return at < 0 && (plain(c.name) === name || (plain(c.name).startsWith(`${name} `) && !same.some((n) => n.kind === c.kind)));
     });
   }
   const exact = pool.filter((c) => c.name === target.name);
-  let found = exact.length > 0 ? exact : pool.filter((c) => plain(c.name) === name);
-  if (found.length === 0 && name) found = pool.filter((c) => mentions(c, name));
+  let found = exact.length > 0 ? exact : pool.filter(named);
+  if (found.length === 0 && name) {
+    const near = pool.filter((c) => mentions(c, name));
+    // Apretar algo que solo se parece puede hacer otra cosa: "Delete" no es "Delete account".
+    if (target.known || near.every((c) => c.kind !== "button" && c.kind !== "link")) found = near;
+    else similar = [...new Set(near.map((c) => `"${c.name}"`))];
+  }
   if (found.length > 1 && target.place) {
     const here = found.filter((c) => c.place === target.place);
     if (here.length > 0) found = here;
   }
   const only = found[target.nth ?? 0];
   if (only && (found.length === 1 || target.nth !== undefined)) return { control: only };
-  return { problem: found.length > 1 ? "ambiguous" : "missing", candidates: found };
+  return { problem: found.length > 1 ? "ambiguous" : "missing", candidates: found, ...(similar.length > 0 ? { similar } : {}) };
 }
 
 const KIND_LABEL: Record<Control["kind"], string> = {

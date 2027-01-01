@@ -1,6 +1,8 @@
 import type { BrowserContext, Page, Request } from "playwright";
 
-export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean };
+export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean; /** Salió y se cortó sin respuesta. */ failed?: true };
+
+const SHARED = /^(?:(?:com?|org|net|gov?|gob|edu|ac|mil|ltd|plc|ne|or|nom|ind)\.[a-z]{2}|(?:vercel|netlify|web|firebaseapp|herokuapp|onrender|fly|pages|workers|surge|glitch|github|gitlab|azurewebsites|cloudfront|ngrok|ngrok-free|railway|deno|streamlit|repl|replit|render|trycloudflare|loca|amplifyapp|appspot)\.(?:app|dev|io|com|net|sh|me|co|lt))$/;
 
 /** Mismo sitio: mismo host, o hermanos bajo el mismo dominio (app.x.com y api.x.com). */
 export function sameSite(url: string, baseUrl: string): boolean {
@@ -11,6 +13,8 @@ export function sameSite(url: string, baseUrl: string): boolean {
     if (/^[\d.]+$|:/.test(b) || !b.includes(".")) return false;
     const root = b.split(".").slice(b.startsWith("www.") ? 1 : 0).join(".");
     const parent = root.split(".").length > 2 ? root.split(".").slice(1).join(".") : root;
+    // "co.uk" o "vercel.app" no son de nadie: sus subdominios son sitios de personas distintas.
+    if (SHARED.test(parent)) return a.endsWith(`.${root}`);
     return a === parent || a.endsWith(`.${parent}`);
   } catch {
     return false;
@@ -38,6 +42,8 @@ export class NetworkWatch {
   /** Archivos que ya se quedaron sin responder una vez: no se los vuelve a esperar. */
   private readonly silent = new Set<string>();
   private readonly starts = new Map<string, number[]>();
+  /** Cuántos envíos salieron hacia cualquier lado, también a otros sitios y avisos sin respuesta. Repetir un clic los duplicaría. */
+  out = 0;
   /** Pedidos que pueden modificar datos, en orden. */
   readonly sent: Exchange[] = [];
   /** Respuestas 5xx del sitio. */
@@ -46,6 +52,7 @@ export class NetworkWatch {
     const target = source as Page;
     const known = new Map<Request, Exchange>();
     target.on("request", (req) => {
+      if (CHANGES_DATA.has(req.method())) this.out += 1;
       if (!sameSite(req.url(), baseUrl) || ["eventsource", "websocket", "ping"].includes(req.resourceType())) return;
       this.pending.set(req, Date.now());
       this.starts.set(req.url(), [...(this.starts.get(req.url()) ?? []).slice(-9), Date.now()]);
@@ -68,7 +75,12 @@ export class NetworkWatch {
       known.delete(req);
     };
     target.on("requestfinished", done);
-    target.on("requestfailed", done);
+    target.on("requestfailed", (req) => {
+      const item = known.get(req);
+      // Cambiar de página corta los pedidos en curso: la app pudo recibirlos igual.
+      if (item && item.status === undefined && !/ERR_ABORTED/.test(req.failure()?.errorText ?? "")) item.failed = true;
+      done(req);
+    });
   }
   busy(): boolean {
     const now = Date.now();

@@ -1,4 +1,4 @@
-import type { ElementHandle, Page } from "playwright";
+import type { ElementHandle, Page, Route } from "playwright";
 import type { Step } from "../schema.js";
 import { NetworkWatch, settle, type Exchange } from "./network.js";
 import { findControl, newControls, plain, readScreen, targetOf, type Control, type Screen, type Target } from "./screen.js";
@@ -35,7 +35,7 @@ export type StepResult = {
 /** Una app lenta puede tardar en mostrar lo que el plan nombra. */
 const WRITTEN_FIND_MS = 8_000;
 
-type Found = { screen: Screen; control: Control; element: ElementHandle<Element> } | { screen: Screen; problem: "missing" | "ambiguous"; candidates: Control[]; detail?: string };
+type Found = { screen: Screen; control: Control; element: ElementHandle<Element> } | { screen: Screen; problem: "missing" | "ambiguous"; candidates: Control[]; similar?: string[]; detail?: string };
 
 const NEXT_NAMES = new Set(["next", "siguiente", "proxima", "proximo", "next page", "pagina siguiente", "siguiente pagina"]);
 
@@ -55,14 +55,17 @@ const looksOf = (element: ElementHandle<Element>): Promise<string> =>
   element.evaluate((el) => (el.isConnected ? el.outerHTML.replace(/\s(tabindex|aria-activedescendant)="[^"]*"/g, "").replace(/\b[\w-]*(focus|hover|ripple)[\w-]*\b/gi, "") : "")).catch(() => "");
 
 /** Escribe como una persona: la última letra va por teclado, porque hay buscadores que reaccionan al soltar la tecla. */
-async function type(page: Page, element: ElementHandle<Element>, control: Control, value: string, timeout: number): Promise<void> {
+async function type(page: Page, watch: NetworkWatch, element: ElementHandle<Element>, control: Control, value: string, timeout: number): Promise<void> {
   const letters = Array.from(value);
   const last = letters.pop();
   if (control.format || !last || /\s/.test(last)) return element.fill(value, { timeout });
   const flat = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+  const sent = watch.out;
   await element.fill(letters.join(""), { timeout });
   await page.keyboard.type(last);
   const now = await element.evaluate((el) => (el as HTMLInputElement).value ?? el.textContent).catch(() => value);
+  // Lo mandó y se vació solo: escribirlo otra vez lo mandaría dos veces.
+  if (flat(now) === "" && watch.out > sent) return;
   if (flat(now) !== flat(value)) await element.fill(value, { timeout });
 }
 
@@ -150,6 +153,10 @@ export class Actor {
         if (from !== this.page) return;
         this.page = opened;
         this.follow(opened);
+        // Una ventana que se cierra sola (imprimir, entrar con otra cuenta) devuelve a la persona a donde estaba.
+        opened.on("close", () => {
+          if (this.page === opened && from && !from.isClosed()) this.page = from;
+        });
       });
     });
   }
@@ -259,7 +266,19 @@ export class Actor {
     return "control" in match ? { screen, control: match.control, element: await elementOf(match.control) } : { screen, ...match };
   }
   private async turnPages(target: Target): Promise<boolean> {
+    // Acá solo se busca: un "Siguiente" que manda datos es el de un formulario por partes, no el de una lista.
+    const page = this.page;
+    const reads = (route: Route) => (["GET", "HEAD", "OPTIONS"].includes(route.request().method()) || /"query"|graphql/i.test(route.request().postData() ?? "") && !/mutation\b/i.test(route.request().postData() ?? "") ? route.continue() : route.abort());
+    await page.route("**/*", reads);
+    try {
+      return await this.turnEach(target);
+    } finally {
+      await page.unroute("**/*", reads).catch(() => undefined);
+    }
+  }
+  private async turnEach(target: Target): Promise<boolean> {
     const visited = new Set(["1"]);
+    const sent0 = this.watch.sent.length;
     for (let i = 0; i < 20; i += 1) {
       const { screen, elementOf } = await readScreen(this.page);
       if ("control" in findControl(screen, target)) return true;
@@ -268,6 +287,7 @@ export class Actor {
       visited.add(next.name);
       await (await elementOf(next)).click({ timeout: this.opts.actMs ?? 5_000 }).catch(() => undefined);
       await settle(this.page, this.watch);
+      if (this.watch.sent.slice(sent0).some((s) => s.failed || s.status === undefined)) return false;
       if (screenKey((await readScreen(this.page)).screen) === screenKey(screen)) return false;
     }
     return false;
@@ -276,6 +296,7 @@ export class Actor {
   async perform(step: CoreStep): Promise<StepResult> {
     const sentBefore = this.watch.sent.length;
     const crashesBefore = this.watch.crashes.length;
+    const outBefore = this.watch.out;
     this.dialogs = [];
     this.refusedPrompt = false;
     const timeout = this.opts.actMs ?? 5_000;
@@ -304,7 +325,7 @@ export class Actor {
       const where = step.target.row ? ` en la fila "${step.target.row}"` : "";
       if ("problem" in found) {
         failure = found.detail ? { status: found.problem, detail: found.detail } : found.problem === "missing"
-          ? { status: "missing", detail: `No hay ningún control "${step.target.name}"${where}` }
+          ? { status: "missing", detail: `No hay ningún control "${step.target.name}"${where}${found.similar ? `. Se parece, pero no es igual: ${found.similar.slice(0, 5).join(", ")}` : ""}` }
           : { status: "ambiguous", detail: `Hay ${found.candidates.length} controles "${step.target.name}"${where}: ${found.candidates.slice(0, 6).map((c) => `[${c.id}]${c.row ? ` fila "${c.row}"` : ""}`).join(", ")}` };
       } else {
         control = found.control;
@@ -320,7 +341,7 @@ export class Actor {
           else if (step.do === "fill" && (await element.evaluate((el) => el.tagName === "INPUT" && (el as HTMLInputElement).readOnly).catch(() => false))) {
             const trouble = await pick(this.page, this.watch, element, found.control, step.value, timeout);
             if (trouble) failure = { status: "unusable", detail: trouble };
-          } else if (step.do === "fill") await type(this.page, element, found.control, step.value, timeout);
+          } else if (step.do === "fill") await type(this.page, this.watch, element, found.control, step.value, timeout);
           else if (step.do === "choose") {
             // El valor interno de una opción también sirve en un plan escrito; se informa el texto que ve la persona.
             if (step.target.selector) {
@@ -337,7 +358,11 @@ export class Actor {
             // Una casilla dibujada dice su estado de otra forma: el navegador no lo entiende, y su segundo clic la dejaría como estaba.
             if (!native && found.control.checked !== undefined) {
               if (found.control.checked !== on) await press(element, found.control.kind, timeout);
-            } else await element.setChecked(on, { timeout: 1_500 }).catch(() => press(element, found.control.kind, timeout));
+            } else if ((await element.isChecked().catch(() => found.control.checked)) !== on) {
+              // Un solo clic: hay casillas que esperan la respuesta de la app para cambiar, y otro clic la daría vuelta.
+              await press(element, found.control.kind, timeout);
+              for (let i = 0; i < 10 && (await element.isChecked().catch(() => on)) !== on; i += 1) await this.page.waitForTimeout(150);
+            }
           }
         };
         if (step.do === "click") touched = { element, looks: await looksOf(element) };
@@ -368,7 +393,10 @@ export class Actor {
     if (!failure && step.do === "fill" && control) {
       const now = findControl(after, targetOf(before, control));
       const typed = "control" in now ? now.control.value : undefined;
-      if (typed === "" && step.value !== "") {
+      // Se vació porque ya lo tomó: lo mandó, o lo sumó a la pantalla.
+      const was = new Set(linesOf(before));
+      const taken = this.watch.out > outBefore || linesOf(after).some((l) => !was.has(l) && ` ${plain(l)} `.includes(` ${plain(step.value)} `));
+      if (typed === "" && step.value !== "" && !taken) {
         // Hay campos que solo escuchan el teclado.
         const again = await this.locateNow(targetOf(before, control));
         if ("control" in again) await again.element.click({ timeout }).then(() => this.page.keyboard.type(step.value)).catch(() => undefined);
@@ -388,22 +416,34 @@ export class Actor {
       if (invalid.length > 0) failure = { status: "rejected", detail: `El formulario no se envió. ${invalid.join("; ")}` };
     }
     if (!failure && step.do === "click" && !changed && sent.length === 0 && this.dialogs.length === 0 && control && control.kind !== "link") {
-      // No salió ningún pedido: repetir el clic no puede duplicar nada.
-      const again = await this.locateNow(targetOf(before, control));
-      if ("control" in again && !again.control.disabled) await again.element.click({ timeout }).catch(() => undefined);
+      // Hay botones que mandan un rato después: se espera antes de decir que no hizo nada.
+      for (let i = 0; i < 10 && !changed && this.watch.out === outBefore; i += 1) {
+        await this.page.waitForTimeout(150);
+        after = (await readScreen(this.page)).screen;
+        ({ sent, changed } = effect());
+      }
+      // Recién abierta, la página pudo no estar escuchando todavía. Es el único caso en que se repite, y si no salió nada hacia ningún lado.
+      const young = await this.page.evaluate(() => performance.now() < 10_000).catch(() => false);
+      const quiet = () => !changed && this.watch.out === outBefore;
+      if (quiet() && young) {
+        const again = await this.locateNow(targetOf(before, control));
+        if ("control" in again && !again.control.disabled && this.watch.out === outBefore) await again.element.click({ timeout }).catch(() => undefined);
+      }
       await settle(this.page, this.watch);
       after = (await readScreen(this.page)).screen;
       ({ sent, changed } = effect());
-      if (!changed && sent.length === 0) failure = { status: "no-effect", detail: `"${control.name}" no produjo ningún cambio` };
+      if (quiet()) failure = { status: "no-effect", detail: `"${control.name}" no produjo ningún cambio` };
     }
 
     const crash = this.watch.crashes.slice(crashesBefore).find((c) => c.document || sent.some((s) => s.url === c.url && s.method === c.method));
     // Al escribir puede fallar un pedido de fondo (renovar la sesión): solo es un rechazo del campo si llevaba lo escrito.
     const typed = step.do === "fill" || step.do === "choose" ? [step.value, encodeURIComponent(step.value), new URLSearchParams([["", step.value]]).toString().slice(1), JSON.stringify(step.value).slice(1, -1)] : undefined;
     const refused = sent.find((s) => s.status !== undefined && s.status >= 400 && s.status < 500 && (!typed || typed.some((v) => s.body?.includes(v))));
+    const lost = sent.find((s) => s.failed && (!typed || typed.some((v) => s.body?.includes(v))));
     const path = (e: Exchange) => new URL(e.url).pathname;
     if (crash) failure = { status: "app-error", detail: `La app respondió ${crash.status} a ${crash.method} ${path(crash)}` };
     else if (refused && !failure) failure = { status: "rejected", detail: `La app rechazó el envío (${refused.status}) a ${refused.method} ${path(refused)}` };
+    else if (lost && !failure) failure = { status: "rejected", detail: `El envío a ${lost.method} ${path(lost)} se cortó sin respuesta: no se sabe si la app lo guardó` };
     else if (this.refusedPrompt && !failure) failure = { status: "no-effect", detail: `La app pidió un texto en una ventana del navegador: "${this.dialogs.join(" ")}"` };
 
     const old = new Set(linesOf(before));

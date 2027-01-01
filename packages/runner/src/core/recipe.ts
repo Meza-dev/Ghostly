@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
+import { isSensitive } from "./plan.js";
 import { findControl, plain, targetOf, type Control, type Target } from "./screen.js";
 import { shows, type Change, type Expectation } from "./verify.js";
 
@@ -93,7 +94,7 @@ function save(goal: string, r: StepResult, touched: Set<string>): SavedStep | un
     }
   }
   if (!("value" in s)) return { do: s.do, target };
-  if (!r.control.secret) return { do: s.do, target, value: s.value };
+  if (!isSensitive(s, r.control)) return { do: s.do, target, value: s.value };
   const at = goal.indexOf(s.value);
   return at < 0 || s.value === "" ? undefined : { do: s.do, target, at: [at, s.value.length] };
 }
@@ -114,7 +115,7 @@ export function buildRecipe(goal: string, results: StepResult[], expect: Expecta
   };
   const steps = pack(results);
   if (!steps || steps.length === 0 || steps.length > MAX_STEPS || !expect.every((e) => expectFromGoal(goal, e))) return undefined;
-  const secrets = results.flatMap((r) => (r.control?.secret && "value" in r.step ? [r.step.value] : []));
+  const secrets = results.flatMap((r) => ("value" in r.step && isSensitive(r.step, r.control) ? [r.step.value] : []));
   if (expect.some((e) => e.values.some((v) => secrets.includes(v)))) return undefined;
   return { version: 1, steps, expect, look: pack(look) ?? [] };
 }

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { CoreStep, StepResult } from "./act.js";
-import { alreadyThere, describeScreen, newControls, targetOf, type Screen, type Target } from "./screen.js";
-import { viewKey, type Expectation } from "./verify.js";
+import { describeTypedValue } from "../assist/redaction.js";
+import { alreadyThere, describeScreen, newControls, targetOf, type Control, type Screen, type Target } from "./screen.js";
+import { shows, viewKey, type Expectation } from "./verify.js";
 
 const EXPECT_RULES = `"expect": lo que tiene que verse en los datos de la app cuando TODO el objetivo esté cumplido. Una entrada por registro:
 {"kind":"added","values":["Ana Gómez","ana@x.com"]}   se agrega un registro que muestra esos valores
@@ -108,10 +109,25 @@ export function readPlan(raw: unknown, screen: Screen): { plan: Plan } | { error
   return { plan: { steps, more: parsed.data.more, expect: parsed.data.expect, blocked } };
 }
 
+/**
+ * Lo esperado, con lo que agrega o corrige un plan nuevo. Un plan posterior mira solo lo que falta: si deja de nombrar
+ * algo, no quiere decir que ya no haga falta.
+ */
+export function mergeExpect(had: Expectation[], next: Expectation[]): Expectation[] {
+  if (next.length === 0) return had;
+  const replaces = (n: Expectation, old: Expectation) =>
+    (old.kind === "present" && (n.kind === "present" || n.kind === "added" || n.kind === "modified")) ||
+    ((n.kind === old.kind || (n.kind === "modified" && old.kind !== "absent") || (n.kind === "added" && old.kind === "modified")) && n.values.some((a) => old.values.some((b) => shows(a, b) || shows(b, a))));
+  return [...had.filter((old) => !next.some((n) => replaces(n, old))), ...next];
+}
+
 const quoted = (list: string[], max: number) => list.slice(0, max).map((t) => `"${t.slice(0, 160)}"`).join(", ");
 
+/** El campo guarda una clave o un código aunque se escriba a la vista ("API token"): lo dice su nombre o su selector. */
+export const isSensitive = (step: CoreStep, control?: Control): boolean =>
+  "value" in step && (step.secret === true || control?.secret === true || [step.target.name, step.target.selector, step.target.testId, control?.name, control?.testId].some((n) => n !== undefined && describeTypedValue(n, "") !== ""));
 /** Un campo que no se encontró podría ser una contraseña: ante la duda, su valor no se muestra. */
-export const hidesValue = (r: StepResult): boolean => ("secret" in r.step && r.step.secret === true) || (r.control ? r.control.secret === true : r.step.do === "fill");
+export const hidesValue = (r: StepResult): boolean => isSensitive(r.step, r.control) || (!r.control && r.step.do === "fill");
 
 export function describeStep(step: CoreStep, hide = false): string {
   if (step.do === "press") return `tecla ${step.key}`;

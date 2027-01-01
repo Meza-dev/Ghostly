@@ -212,7 +212,14 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const lists: RawScan["lists"] = [];
   const rowOf = new Map<Element, { id: number; text: string }>();
   let rowId = 0;
-  const secret = (el: Element) => (el as HTMLInputElement).type === "password";
+  // Una contraseña que se muestra con el ojito pasa a ser un texto común: se recuerda que lo era.
+  const known = Symbol.for("campo-secreto");
+  const secret = (el: Element) => {
+    const field = el as HTMLInputElement & { [known]?: true };
+    if (field.type === "password" || /\b(current|new)-password\b/.test(el.getAttribute("autocomplete") ?? "")) field[known] = true;
+    return field[known] === true;
+  };
+  const typedIn = all.filter((e) => isInput(e) && visible(e));
   const inputValue = (el: Element): string => {
     if (kinds.get(el) === "check" || kinds.get(el) === "radio") return (el as HTMLInputElement).checked || ["aria-checked", "aria-pressed"].some((a) => el.getAttribute(a) === "true") ? "[x]" : "[ ]";
     if (secret(el)) return "";
@@ -220,7 +227,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     return clean((el as HTMLInputElement).value ?? el.textContent);
   };
   const cellText = (el: Element): string => {
-    const inputs = all.filter((e) => isInput(e) && visible(e) && holds(el, e)).map(inputValue).filter(Boolean);
+    const inputs = (typedIn.length === 0 ? [] : typedIn.filter((e) => holds(el, e))).map(inputValue).filter(Boolean);
     return clean([ownText(el, (e) => isInput(e) || kinds.get(e) === "button"), ...inputs].join(" "), 200);
   };
   const addRows = (columns: string[], rows: Array<{ el: Element; cells: string[] }>) => {
@@ -264,7 +271,14 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   };
   const readTable = (table: Element) => {
     const rows = all.filter((e) => (tag(e) === "tr" || role(e) === "row") && up(e, isTable) === table && visible(e));
-    const cellsOf = (r: Element) => all.filter((e) => (["td", "th"].includes(tag(e)) || /cell|header/.test(role(e))) && up(e, (x) => x === r || rows.includes(x)) === r && e !== r);
+    // Una sola pasada: buscar las celdas fila por fila tarda minutos en una tabla larga.
+    const cells = new Map<Element, Element[]>(rows.map((r) => [r, []]));
+    for (const e of rows.length === 0 ? [] : all) {
+      if (!["td", "th"].includes(tag(e)) && !/cell|header/.test(role(e))) continue;
+      const owner = up(e, (x) => cells.has(x));
+      if (owner && owner !== e) cells.get(owner)?.push(e);
+    }
+    const cellsOf = (r: Element) => cells.get(r) ?? [];
     const isHead = (r: Element) => cellsOf(r).length > 0 && (tag(parentOf(r) ?? r) === "thead" || cellsOf(r).every((c) => tag(c) === "th" || role(c) === "columnheader"));
     const head = rows.find(isHead);
     // Una sola celda a todo el ancho, sin nada para usar, es un título de grupo o un aviso ("No hay datos"), no un registro.
