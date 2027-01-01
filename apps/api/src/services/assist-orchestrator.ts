@@ -490,6 +490,8 @@ async function callLlmJson(
   label: string,
   image?: { base64: string; mimeType: string },
   waits: number[] = [opts.llmTimeoutMs, opts.llmTimeoutMs],
+  /** Intento que va sin razonamiento. */
+  directAttempt?: number,
 ): Promise<Record<string, unknown>> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -498,7 +500,7 @@ async function callLlmJson(
           { role: "system", content: system },
           { role: "user", content: user },
         ],
-        { timeoutMs: waits[attempt - 1] ?? opts.llmTimeoutMs, label, ...(image ? { image } : {}) },
+        { timeoutMs: waits[attempt - 1] ?? opts.llmTimeoutMs, label, ...(image ? { image } : {}), ...(attempt === directAttempt ? { direct: true } : {}) },
       );
     } catch (error) {
       debugLog(label, { stage: "error", attempt, message: error instanceof Error ? error.message : String(error) });
@@ -787,14 +789,18 @@ export function createJudge(opts: OrchestratorOptions): JudgeFn {
 /** El 99,8 % de las respuestas medidas llega antes: pasado esto conviene volver a preguntar en vez de seguir esperando. */
 const QUICK_WAIT_MS = 20_000;
 
-/** Puerta a la IA para el núcleo v3: el runner arma los textos y valida la respuesta. */
+/**
+ * Puerta a la IA para el núcleo v3: el runner arma los textos y valida la respuesta.
+ * Ante una pantalla confusa un modelo puede razonar sin parar, y con la misma pregunta se cuelga igual: el segundo
+ * intento del planificador va sin razonar. El de la revisión no, porque de ella depende aprobar.
+ */
 export function createAsk(opts: OrchestratorOptions) {
   let slow = false;
   return async (role: "planner" | "judge", system: string, user: string): Promise<Record<string, unknown>> => {
     const full = opts.llmTimeoutMs;
     const waits = slow || full <= QUICK_WAIT_MS ? [full, full] : [QUICK_WAIT_MS, QUICK_WAIT_MS, full];
     const started = Date.now();
-    const answer = await callLlmJson(system + languageDirective(opts.lang), user, opts, role, undefined, waits);
+    const answer = await callLlmJson(system + languageDirective(opts.lang), user, opts, role, undefined, waits, role === "planner" ? 2 : undefined);
     // Solo respondió con la espera larga: es un modelo lento, no una demora suelta.
     if (Date.now() - started > 2 * QUICK_WAIT_MS) slow = true;
     return answer;

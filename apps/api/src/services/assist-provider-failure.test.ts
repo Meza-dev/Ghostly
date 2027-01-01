@@ -63,6 +63,16 @@ describe("falla del proveedor de IA", () => {
     expect(waits()).toEqual([20_000, 20_000, 45_000, 45_000]);
   });
 
+  it("el segundo intento del planificador va sin razonar; el de la revisión, nunca", async () => {
+    const direct = () => complete.mock.calls.map((c) => c[1]?.direct ?? false);
+    complete.mockRejectedValue(new LlmError("Timeout", 504, "http"));
+    await settle(createAsk({ ...options, llmTimeoutMs: 45_000 })("planner", "s", "u"));
+    expect(direct()).toEqual([false, true, false]);
+    complete.mockClear();
+    await settle(createAsk({ ...options, llmTimeoutMs: 45_000 })("judge", "s", "u"));
+    expect(direct()).toEqual([false, false, false]);
+  });
+
   it("informa el tiempo agotado", async () => {
     complete.mockRejectedValue(new LlmError("Timeout", 504, "http"));
     const result = await settle(strategist());

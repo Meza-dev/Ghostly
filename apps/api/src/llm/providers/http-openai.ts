@@ -31,6 +31,15 @@ function buildOpenAiMessages(req: LlmCompleteRequest): OpenAiChatMessage[] {
   });
 }
 
+/** No hay un campo estándar para apagar el razonamiento: otro servicio podría rechazar el pedido entero. */
+function isOpenRouter(endpoint: string): boolean {
+  try {
+    return new URL(endpoint).hostname === "openrouter.ai";
+  } catch {
+    return false;
+  }
+}
+
 export class HttpOpenAiProvider implements LlmProvider {
   readonly providerId = "http";
 
@@ -57,6 +66,7 @@ export class HttpOpenAiProvider implements LlmProvider {
           temperature: 0,
           response_format: req.jsonMode !== false ? { type: "json_object" } : undefined,
           messages: buildOpenAiMessages(req),
+          ...(req.direct && isOpenRouter(this.config.endpoint) ? { reasoning: { enabled: false } } : {}),
         }),
         signal: controller.signal,
       });

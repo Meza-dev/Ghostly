@@ -10,6 +10,8 @@ export type CompleteJsonOptions = {
   model?: string;
   /** Adjunta evidencia visual — el provider.complete() la ignora si no la soporta (types.ts). */
   image?: LlmImageAttachment;
+  /** Responder sin razonar antes (types.ts). */
+  direct?: boolean;
 };
 
 function isDebugEnabled(): boolean {
@@ -104,6 +106,7 @@ export async function completeJson(
     model: opts.model ?? config.model,
     jsonMode: true,
     ...(opts.image ? { image: opts.image } : {}),
+    ...(opts.direct ? { direct: true } : {}),
   });
 
   debugLog(label, {

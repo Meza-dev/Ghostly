@@ -20,6 +20,8 @@ export type LlmCompleteRequest = {
   timeoutMs: number;
   jsonMode?: boolean;
   label?: string;
+  /** Pide la respuesta sin razonamiento previo. Solo donde el proveedor lo permite; los demás lo ignoran. */
+  direct?: boolean;
   /** Adjunta la imagen al último mensaje de rol `user`. Solo HTTP + provider con `supportsImages`. */
   image?: LlmImageAttachment;
 };
