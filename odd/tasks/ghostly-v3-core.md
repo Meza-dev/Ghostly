@@ -275,3 +275,20 @@ Mismos 109 planes de L10, una corrida cada uno, commit `5a0ceb0`:
 - Prueba de instalación en un clon nuevo (`9e29866`): armar, `ghostly up`, `ghostly mcp add cursor` y un plan por el MCP empaquetado, aprobado. `pnpm build` completo sigue fallando en `packages/client` (faltan tipos de Node); el CLI no lo necesita.
 
 Próximo paso: el usuario lo prueba en su computadora. Antes de `main`: revisión nativa en partes chicas.
+
+### L13. Asistido con el código final y tercera app reservada, a ciegas (2027-01-01)
+- Asistido, 3 corridas de 111 tareas (4 apps conocidas): 78 de 78 hechas en cada una; aprobadas 78, 77 y 78; 0 de 33 imposibles aprobadas en cada una. La no aprobada (`g-label`) cambió un color que nadie pidió: bien rechazada.
+- Kanboard (PHP, armado en el servidor, 30 tareas, commit `fae754b`), sin haberlo visto antes ni ajustar nada entre corridas:
+
+| Corrida | Hechas | Hechas y aprobadas | Imposibles aprobadas |
+|---|---|---|---|
+| 1 | 19 de 21 | 7 de 21 | 1 de 9 |
+| 2 | 17 de 21 | 5 de 21 | 1 de 9 |
+| 3 | 17 de 21 | 6 de 21 | 1 de 9 |
+
+- La aprobada de más es siempre `bug-k-edit-clears-description`. Mediana 15 s, US$0,0012.
+- Causa principal, vista en el código: `viewKey` (`core/verify.ts`) ignora los parámetros de la dirección. En Kanboard todas las pantallas son `/?controller=...`, así que se toman por una sola y el antes y después compara pantallas distintas. El control de vueltas en `core/run.ts` usa la misma clave; es probable que también explique las tareas perdidas en los menús (sin confirmar).
+- La limpieza de `/tmp` del examen de otra app borró datos en uso: se repitieron `k-delete-project` de la corrida 1 y toda la corrida 3. La tabla usa las repetidas.
+- Límite: el MCP no se midió en Kanboard. Comparte la comparación de datos, así que se espera la misma falla.
+
+Próximo paso, a decidir por el usuario: que la clave de pantalla tenga en cuenta los parámetros que la identifican (no los de página, orden o búsqueda), repetir todo y medir con otra app sin ver. Kanboard ya no sirve como reservada.
