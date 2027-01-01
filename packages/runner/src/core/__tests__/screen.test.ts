@@ -63,6 +63,19 @@ describe("readScreen", () => {
     expect(s.lists.map((l) => [l.columns, l.rows.map((r) => r.cells)])).toEqual([[["Title", "Who"], [["Draft", "Ana"]]]]);
   });
 
+  it("lee y usa un formulario que está en una página interna, dentro de un diálogo", async () => {
+    const form = `<form><label>Task <input></label><select aria-label='Group'><option>None</option><option>Home</option></select><button type=button onclick='document.title=this.form[0].value+this.form[1].value'>Save</button><div style='height:900px'></div><button type=button>Far</button></form><table><tr><th>Step</th></tr><tr><td>First</td></tr></table>`;
+    await show(`<button>Behind</button><div style="position:fixed;inset:0;background:#0008"><div style="margin:60px;background:#fff"><iframe style="width:500px;height:300px" srcdoc="${form}"></iframe><button>Close</button></div></div>`);
+    await page.waitForFunction(() => document.querySelector("iframe")?.contentDocument?.querySelector("table"));
+    const { screen: s, elementOf } = await readScreen(page);
+    expect(names(s)).toEqual(["field:Task", "select:Group", "button:Save", "button:Far", "button:Close"]);
+    expect(s.lists.map((l) => l.rows.map((r) => r.cells))).toEqual([[["First"]]]);
+    const el = async (name: string) => elementOf(s.controls.find((c) => c.name === name) as Screen["controls"][number]);
+    await (await el("Task")).fill("Paint", { timeout: 2000 });
+    await (await el("Group")).selectOption("Home", { timeout: 2000 });
+    await (await el("Save")).click({ timeout: 2000 });
+    expect(await page.frames()[1]?.title()).toBe("PaintHome");
+  });
   it("con un diálogo abierto solo ofrece lo que se puede usar, aunque el diálogo no esté marcado como tal", async () => {
     const s = await show(`<button>Eliminar</button><div style="height:3000px"></div><button>Abajo</button>
       <div style="position:fixed;inset:0;background:#0008"><div style="background:#fff"><p>¿Eliminar a Ana?</p><button>Cancelar</button><button data-testid="confirm-ok">Confirmar</button></div></div>`);

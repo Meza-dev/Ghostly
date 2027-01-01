@@ -39,8 +39,24 @@ export type RawScan = {
  */
 export function scanPage(): { scan: RawScan; elements: Element[] } {
   const clean = (s: string | null | undefined, max = 160) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
-  const kids = (el: Element): Element[] => Array.from((el.shadowRoot ?? el).children);
-  const parentOf = (el: Element): Element | null => el.parentElement ?? ((el.getRootNode() as ShadowRoot).host ?? null);
+  /** Una página adentro de la página (iframe). Si es de otro sitio, el navegador no deja leerla. */
+  const innerBody = (el: Element): Element | null => {
+    if (el.tagName !== "IFRAME" && el.tagName !== "FRAME") return null;
+    try {
+      return (el as HTMLIFrameElement).contentDocument?.body ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const frameOf = (el: Element): Element | null => el.ownerDocument.defaultView?.frameElement ?? null;
+  const kids = (el: Element): Element[] => {
+    const inner = innerBody(el);
+    if (inner) return visible(el) ? [inner] : [];
+    return Array.from((el.shadowRoot ?? el).children);
+  };
+  const parentOf = (el: Element): Element | null => el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? (el.ownerDocument === document ? null : frameOf(el));
+  /** Como `contains`, pero también ve adentro de los componentes y de las páginas internas. */
+  const holds = (outer: Element, el: Element): boolean => outer.contains(el) || (el.getRootNode() !== outer.getRootNode() && Boolean(up(el, (e) => e === outer)));
   const up = (el: Element, test: (e: Element) => boolean): Element | null => {
     for (let e: Element | null = el; e; e = parentOf(e)) if (test(e)) return e;
     return null;
@@ -105,11 +121,12 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const ownText = (el: Element, skip: (e: Element) => boolean): string => {
     const parts: string[] = [];
     const go = (e: Element) => {
-      for (const n of Array.from((e.shadowRoot ?? e).childNodes)) {
+      const inner = innerBody(e);
+      for (const n of inner ? [inner] : Array.from((e.shadowRoot ?? e).childNodes)) {
         if (n.nodeType === Node.TEXT_NODE) parts.push(n.textContent ?? "");
-        else if (n instanceof Element && !skip(n) && !["script", "style", "option"].includes(tag(n)) && visible(n)) {
+        else if (n.nodeType === Node.ELEMENT_NODE && !skip(n as Element) && !["script", "style", "option"].includes(tag(n as Element)) && visible(n as Element)) {
           parts.push(" ");
-          go(n);
+          go(n as Element);
           parts.push(" ");
         }
       }
@@ -161,7 +178,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     return clean((el as HTMLInputElement).value ?? el.textContent);
   };
   const cellText = (el: Element): string => {
-    const inputs = all.filter((e) => isInput(e) && visible(e) && el.contains(e)).map(inputValue).filter(Boolean);
+    const inputs = all.filter((e) => isInput(e) && visible(e) && holds(el, e)).map(inputValue).filter(Boolean);
     return clean([ownText(el, (e) => isInput(e) || kinds.get(e) === "button"), ...inputs].join(" "), 200);
   };
   const addRows = (columns: string[], rows: Array<{ el: Element; cells: string[] }>) => {
@@ -211,7 +228,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     // Una tabla usada para acomodar la página, sin datos repetidos, no es una lista.
     addRows(head ? cellsOf(head).map((c) => ownText(c, () => false)) : [], rows.filter((r) => !isHead(r)).map((el) => ({ el, cells: cellsOf(el).map(cellText) })));
   };
-  const holdsTable = (el: Element) => all.some((e) => e !== el && isTable(e) && el.contains(e) && visible(e));
+  const holdsTable = (el: Element) => all.some((e) => e !== el && isTable(e) && holds(el, e) && visible(e));
   const shape = (el: Element) => `${tag(el)}.${el.getAttribute("class") ?? ""}`;
   const blocks = (el: Element): string[] => {
     if (kinds.get(el) === "button") return [];
@@ -221,7 +238,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const loose = clean(Array.from(el.childNodes).filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" "));
     return [loose, ...parts.flatMap(blocks)].filter(Boolean);
   };
-  const isForm = (el: Element) => all.some((e) => el.contains(e) && ["field", "select", "file"].includes(kinds.get(e) ?? "") && visible(e));
+  const isForm = (el: Element) => all.some((e) => holds(el, e) && ["field", "select", "file"].includes(kinds.get(e) ?? "") && visible(e));
   const seek = (el: Element) => {
     if (!visible(el) && kids(el).every((k) => !visible(k))) return;
     if (tag(el) === "nav" || tag(el) === "header" || tag(el) === "footer" || isControl(el)) return;
@@ -251,12 +268,27 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const vh = window.innerHeight;
   const topAt = (x: number, y: number): Element | null => {
     let el = document.elementFromPoint(x, y);
-    while (el?.shadowRoot) {
-      const inner = el.shadowRoot.elementFromPoint(x, y);
+    while (el) {
+      let inner: Element | null | undefined;
+      if (el.shadowRoot) inner = el.shadowRoot.elementFromPoint(x, y);
+      else if (innerBody(el)) {
+        const at = originOf(innerBody(el) as Element);
+        inner = (innerBody(el) as Element).ownerDocument.elementFromPoint(x - at.x, y - at.y);
+      }
       if (!inner || inner === el) break;
       el = inner;
     }
     return el;
+  };
+  /** Dónde empieza, en la ventana, la página a la que pertenece un elemento. */
+  const originOf = (el: Element): { x: number; y: number } => {
+    const at = { x: 0, y: 0 };
+    for (let doc = el.ownerDocument, f = frameOf(el); doc !== document && f; doc = f.ownerDocument, f = frameOf(f)) {
+      const box = f.getBoundingClientRect();
+      at.x += box.left + f.clientLeft;
+      at.y += box.top + f.clientTop;
+    }
+    return at;
   };
   // Un fondo que cubre toda la ventana y queda arriba de lo demás.
   const covers = (e: Element) => {
@@ -269,12 +301,15 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const usable = (el: Element): boolean => {
     const boxes = [el, ...labelsOf(el)].filter(visible);
     if (boxes.length === 0) return false;
-    if (modal && !modal.contains(el)) return false;
+    if (modal && !holds(modal, el)) return false;
     return boxes.some((b) => {
       const r = b.getBoundingClientRect();
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      if (x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || backdrop.contains(b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
+      const at = originOf(b);
+      const x = at.x + r.left + r.width / 2;
+      const y = at.y + r.top + r.height / 2;
+      const view = b.ownerDocument.defaultView ?? window;
+      const scrolled = x - at.x < 0 || y - at.y < 0 || x - at.x >= view.innerWidth || y - at.y >= view.innerHeight;
+      if (scrolled || x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || holds(backdrop, b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
       const top = topAt(x, y);
       return !top || b.contains(top) || top.contains(b) || el.contains(top) || labelsOf(el).some((l) => l.contains(top));
     });

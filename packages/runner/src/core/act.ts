@@ -82,7 +82,16 @@ async function press(element: ElementHandle<Element>, kind: Control["kind"] | un
 const invalidFields = (page: Page): Promise<string[]> =>
   page.evaluate(() => {
     let active = document.activeElement;
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    for (;;) {
+      let inner = active?.shadowRoot?.activeElement;
+      try {
+        inner ??= (active as HTMLIFrameElement | null)?.contentDocument?.activeElement;
+      } catch {
+        // Una página interna de otro sitio no se puede leer.
+      }
+      if (!inner) break;
+      active = inner;
+    }
     if (!active?.matches("input:invalid, select:invalid, textarea:invalid")) return [];
     const fields = Array.from((active as HTMLInputElement).form?.elements ?? [active]).filter((e) => e.matches("input:invalid, select:invalid, textarea:invalid")) as HTMLInputElement[];
     return fields.map((f) => `"${(f.getAttribute("aria-label") || f.labels?.[0]?.textContent || f.placeholder || f.name).replace(/\s+/g, " ").trim()}": ${f.validationMessage}`);

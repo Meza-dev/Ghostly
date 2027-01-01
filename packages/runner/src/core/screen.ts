@@ -41,6 +41,22 @@ type Reading = {
 // Algunos compiladores agregan llamadas a `__name`, que adentro de la página no existe.
 const SCAN_SCRIPT = `(() => { const __name = (f) => f; return (${scanPage.toString()})(); })()`;
 
+/** Playwright solo puede apretar un elemento de una página interna si se lo pide a esa página. */
+async function inItsFrame(page: Page, element: ElementHandle<Element>): Promise<ElementHandle<Element>> {
+  if (await element.evaluate((el) => el.ownerDocument === document)) return element;
+  const frame = await element.ownerFrame();
+  if (!frame || frame === page.mainFrame()) return element;
+  type Shelf = { __ghostlyElement?: Element };
+  await element.evaluate((el) => void ((el.ownerDocument.defaultView as unknown as Shelf).__ghostlyElement = el));
+  const own = await frame.evaluateHandle(() => {
+    const shelf = window as unknown as Shelf;
+    const el = shelf.__ghostlyElement;
+    delete shelf.__ghostlyElement;
+    return el as Element;
+  });
+  return own.asElement() ?? element;
+}
+
 async function read(page: Page): Promise<Reading> {
   const handle = await page.evaluateHandle<ReturnType<typeof scanPage>>(SCAN_SCRIPT);
   const raw = await handle.evaluate((r) => r.scan);
@@ -56,7 +72,7 @@ async function read(page: Page): Promise<Reading> {
       const found = await handle.evaluateHandle((r, i) => r.elements[i] as Element, indexes[control.id - 1] ?? -1);
       const element = found.asElement();
       if (!element) throw new Error(`Control ${control.id} sin elemento`);
-      return element as ElementHandle<Element>;
+      return inItsFrame(page, element as ElementHandle<Element>);
     },
     controlOf: async (element) => {
       const at = await handle.evaluate((r, { el, list }) => {

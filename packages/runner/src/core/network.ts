@@ -88,8 +88,22 @@ export class NetworkWatch {
   }
 }
 
-const fingerprint = () =>
-  `${location.href}|${document.readyState}|${document.getElementsByTagName("*").length}|${document.body?.innerText ?? ""}|${Array.from(document.querySelectorAll("input,select,textarea")).map((e) => (e as HTMLInputElement).value + (e as HTMLInputElement).checked).join("|")}`;
+const fingerprint = () => {
+  const marks: string[] = [];
+  // Las páginas internas del mismo sitio también son la pantalla.
+  const docs: Document[] = [document];
+  for (let doc = docs.shift(); doc; doc = docs.shift()) {
+    marks.push(`${doc.location.href}|${doc.readyState}|${doc.getElementsByTagName("*").length}|${doc.body?.innerText ?? ""}|${Array.from(doc.querySelectorAll("input,select,textarea")).map((e) => (e as HTMLInputElement).value + (e as HTMLInputElement).checked).join("|")}`);
+    for (const f of Array.from(doc.querySelectorAll("iframe"))) {
+      try {
+        if (f.contentDocument) docs.push(f.contentDocument);
+      } catch {
+        // De otro sitio: no se puede leer.
+      }
+    }
+  }
+  return marks.join("|");
+};
 
 /** Espera a que la app termine: sin pedidos pendientes y con la pantalla quieta. */
 export async function settle(page: Page, watch: NetworkWatch, maxMs = 20_000): Promise<void> {
