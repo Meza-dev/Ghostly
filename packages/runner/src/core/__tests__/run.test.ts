@@ -8,7 +8,7 @@ import { safeParseRunInput } from "../../schema.js";
 import { runCoreFlow, type AskRole, type CoreOptions } from "../run.js";
 
 /** App mínima: acceso, lista y alta. `mode` decide cómo se rompe. */
-let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" = "ok";
+let mode: "ok" | "not-saved" | "crash" | "twice" | "refuse" | "city" | "city-lost" | "color" | "archive" | "archive-loses" | "archive-link" | "archive-title" | "archive-own" | "private" | "private-lost" | "short" | "clock" | "still" | "city-first" | "dialog" | "dialog-clears" | "dialog-loses" | "suggest" = "ok";
 let people: string[] = [];
 let saves = 0;
 let city = "Salta";
@@ -32,6 +32,15 @@ beforeAll(async () => {
         }
         if (req.url === "/people/Zoe") return page(`<h1>Zoe</h1>${mode === "private" ? "<span>Private</span>" : ""}<p>No visits yet</p>`);
         return page(`<a href="/new">New</a><table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table>`);
+      }
+      // El campo solo toma lo que se elige de las sugerencias.
+      if (mode === "suggest") {
+        if (req.method === "POST") {
+          const picked = new URLSearchParams(body).get("id") ?? "";
+          if (picked) people.push(picked);
+          return go("/people");
+        }
+        return page(`<table><tr><th>Name</th></tr>${people.map((p) => `<tr><td>${p}</td></tr>`).join("")}</table><form method="post"><label>Person <input id="q" oninput="s.innerHTML = this.value ? '<li><a href=&quot;#&quot; onclick=&quot;i.value=1;i.value=\\'Zoe\\';s.innerHTML=\\'\\';return false&quot;>Zoe</a></li>' : ''"></label><input type="hidden" name="id" id="i"><ul id="s"></ul><button>Add</button></form>`);
       }
       // La lista no muestra las notas: solo se ven al volver a abrir el formulario, que no tiene dirección propia.
       if (mode.startsWith("dialog")) {
@@ -216,6 +225,14 @@ describe("runCoreFlow", { timeout: 30_000 }, () => {
     expect((await run({ planner: [login, withColor], judge: [ok] })).result.verdict).toBe("success");
     people = ["Ana"];
     expect((await run({ planner: [login, withColor, { steps: [], more: false }], judge: [ok] }, "add Zoe with color red")).result.verdict).toBe("inconclusive");
+  });
+  it("si al escribir aparecen sugerencias que el plan no previó, pregunta antes de seguir", async () => {
+    mode = "suggest";
+    const pick = { steps: [{ do: "click", on: { name: "Zoe" } }, { do: "click", on: { name: "Add" } }], more: false, expect: add.expect };
+    const { result, prompts } = await run({ planner: [login, add, pick], judge: [ok] });
+    expect(prompts.some((p) => p.includes('aparecieron sugerencias: "Zoe"'))).toBe(true);
+    expect(people).toEqual(["Ana", "Luis", "Zoe"]);
+    expect(result.verdict).toBe("success");
   });
   describe("un formulario abierto sobre la lista, sin dirección propia", () => {
     const edit = (on: number, value: string, values: string[]) => [login, { steps: [{ do: "click", on: 1 }], more: true }, { steps: [{ do: "fill", on, value }, { do: "click", on: 5 }], more: false, expect: [{ kind: "modified", values }] }];

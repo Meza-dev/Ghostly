@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StepResult } from "../act.js";
 import type { Screen } from "../screen.js";
-import { extras, redone, sentAgain, sentValues, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
+import { extras, redone, sentAgain, sentValues, stillOld, suggestions, checkExpectations, checkValues, describeChange, diffViews, shows, viewKey, type SentValue, type View } from "../verify.js";
 
 const columns = ["Name", "Price", "Stock"];
 const view = (rows: string[][], extra: Partial<View> = {}): View => ({ key: "/products", url: "http://x/products", lists: [{ columns, rows }], fields: [], text: [], partial: false, ...extra });
@@ -31,12 +31,32 @@ describe("sentValues, con sugerencias al escribir", () => {
     expect(checkValues(sent, added(["Coffee", "", "2"]), []).map((c) => c.result)).toEqual(["not-shown", "found"]);
     expect(checkValues(sent, added(["Coffee", "Coffee", "2"]), []).map((c) => c.result)).toEqual(["found", "found"]);
   });
+  it("reconoce las sugerencias que muestran lo escrito, y no el resultado de un buscador", () => {
+    expect(suggestions(typed)).toEqual(["Coffee", "Coffee beans"]);
+    expect(suggestions(note)).toEqual([]);
+    expect(suggestions(act({ do: "fill", value: "Milk" }, "Search", at(base), at(["Milk"])))).toEqual([]);
+  });
   it("si se eligió una, lo escrito era para buscarla", () => {
     const pick = act({ do: "click" }, "Coffee beans", at(base, ["Coffee", "Coffee beans"]), at(base));
     expect(sentValues([typed, pick, save])).toEqual([]);
   });
   it("un buscador que achica la lista no es un dato", () => {
     expect(sentValues([act({ do: "fill", value: "Mi" }, "Search", at(base), at(["Milk"])), save])).toEqual([]);
+  });
+});
+
+describe("stillOld", () => {
+  const url = "http://x/issues/4";
+  const page = (...headings: string[]) => view([], { key: viewKey(url), url, headings });
+  const renamed = (previous: string): SentValue[] => [{ ...(sent({ Title: "Setup guide" }, previous)[0] as SentValue), by: { before: { ...screen, url } } as StepResult }];
+  const old = (previous: string, from: View, to: View) => stillOld(renamed(previous), [{ from, to }]).map((x) => x.heading);
+  it("nota que el título de la ficha volvió al valor de antes, aunque el historial muestre el nuevo", () => {
+    expect(old("Install guide", page("Install guide #4"), page("Install guide #4"))).toEqual(["Install guide #4"]);
+  });
+  it("no acusa si el título cambió, si no mostraba ese dato o si el campo estaba vacío", () => {
+    expect(old("Install guide", page("Install guide #4"), page("Setup guide #4"))).toEqual([]);
+    expect(old("Install guide", page("Issue"), page("Issue"))).toEqual([]);
+    expect(old("", page("Install guide #4"), page("Install guide #4"))).toEqual([]);
   });
 });
 

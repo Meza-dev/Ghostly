@@ -83,6 +83,12 @@ describe("readScreen", () => {
     expect(names(await show(menu(120)))).toEqual(["link:Top", "link:Bottom"]);
     expect(names(await show(menu(40)))).toEqual(["link:Top"]);
   });
+  it("ofrece lo que pasa por debajo de una barra pegada al borde, pero no lo que tapa otra cosa", async () => {
+    const s = await show(`<div style="height:650px"></div><button style="display:block;height:40px">Under bar</button><div style="height:900px"></div><div style="position:fixed;bottom:0;left:0;width:100%;height:80px;background:#ccc"><button>Save</button></div>`);
+    expect(names(s)).toEqual(["button:Under bar", "button:Save"]);
+    const box = await show(`<button>Hidden</button><div style="height:900px"></div><div style="position:fixed;top:0;left:0;width:400px;height:300px;background:#ccc"><button>In box</button></div>`);
+    expect(names(box)).toEqual(["button:In box"]);
+  });
   it("no ofrece una lista escondida aunque su etiqueta se vea, pero sí una casilla que se marca por su etiqueta", async () => {
     const s = await show(`<label for="p">Product</label><input aria-label="Product"><select id="p" style="display:none"><option>Milk</option></select><label>Paid <input type="checkbox" style="display:none"></label>`);
     expect(names(s)).toEqual(["field:Product", "check:Paid"]);

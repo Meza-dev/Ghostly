@@ -13,7 +13,7 @@ import { buildExpectPrompt, buildPlannerPrompt, buildReviewerPrompt, describeSte
 import { buildRecipe, inGoal, toCoreStep, type Recipe } from "./recipe.js";
 import { describeScreen, findControl, plain, type Control, type Screen } from "./screen.js";
 import { compareFields, editedRecords, rowAfter, type Edited, type Reopened } from "./reopen.js";
-import { checkExpectations, extras, fieldsOf, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
+import { checkExpectations, extras, fieldsOf, stillOld, suggestions, leftItsList, redone, checkValues, decode, describeChange, diffViews, readView, sameAsBefore, sentAgain, sentValues, shows, viewFromScreen, viewKey, viewTexts, type Change, type Expectation, type Glimpse, type ValueCheck, type View } from "./verify.js";
 
 export type AskRole = "planner" | "judge";
 export type CoreDeps = {
@@ -343,12 +343,24 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
         asked.add(signature);
 
         let trouble: StepResult | undefined;
-        for (const step of next.steps) {
+        let choose = "";
+        for (const [i, step] of next.steps.entries()) {
           const result = await execute(step);
+          const offered = suggestions(result);
+          const then = next.steps[i + 1];
+          // El plan se hizo sin ver las sugerencias: si sigue de largo, puede quedar escrito algo que la app no toma.
+          if (offered.length > 0 && !(then?.do === "click" && offered.some((t) => shows(t, then.target.name) || shows(then.target.name, t))) && then?.do !== "press") {
+            choose = `Al ${describeStep(step, hidesValue(result))} aparecieron sugerencias: ${offered.slice(0, 5).map((t) => `"${t}"`).join(", ")}. Si es lo que pide el objetivo, elegila con un clic; si el campo es de texto libre, seguí. Los pasos siguientes no se hicieron.`;
+            break;
+          }
           if (result.status !== "done") {
             trouble = result;
             break;
           }
+        }
+        if (choose) {
+          why = choose;
+          continue;
         }
         if (trouble?.status === "app-error") throw new Stopped("app-error");
         if (trouble?.status === "rejected") {
@@ -561,6 +573,7 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       }
       const expected = checkExpectations(expect, changes, after, screen, values.map((v) => v.value));
       const asked = (v: ValueCheck) => (v.mark ? plain(v.field).split(" ").some((w) => w.length > 3 && inGoal(goal, w)) : inGoal(goal, v.value));
+      for (const { sent: s, heading } of stillOld(sent, pairs)) bad(`se envió "${s.field}" = "${s.value}" y, al recargar, el título sigue diciendo "${heading}"`, true);
       for (const value of lost) {
         const again = mine.find((r) => results.indexOf(r) >= retryFrom && entered(r, value));
         if (again) bad(`se puso "${value}", la app aceptó el envío y no quedó; hubo que ponerlo otra vez`, "value" in again.step);

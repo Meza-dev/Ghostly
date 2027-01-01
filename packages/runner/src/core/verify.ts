@@ -12,6 +12,7 @@ export type View = {
   text: string[];
   /** Encabezados, enlaces y botones: no se comparan, pero dicen qué sigue a la vista. */
   names?: string[];
+  headings?: string[];
   /** Quedaron páginas de la lista sin leer. */
   partial: boolean;
 };
@@ -103,7 +104,7 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
       if (screenKey(turned) === screenKey(screen)) break;
       addPage(lists, screen, turned);
     }
-    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, names: namesOf(first), partial };
+    return { key: viewKey(url), url, lists, fields: fieldsOf(first), text: first.text, names: namesOf(first), headings: first.headings, partial };
   } catch {
     return undefined;
   } finally {
@@ -116,7 +117,7 @@ export async function readView(context: BrowserContext, url: string, baseUrl: st
 const namesOf = (s: Screen): string[] => [...s.headings, ...s.controls.map((c) => c.name)];
 /** La misma lectura a partir de una pantalla ya abierta. */
 export const viewFromScreen = (s: Screen, partial: boolean): View => ({
-  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, names: namesOf(s), partial,
+  key: viewKey(s.url), url: s.url, lists: s.lists.map((l) => ({ columns: l.columns, rows: l.rows.map((r) => r.cells) })), fields: fieldsOf(s), text: s.text, names: namesOf(s), headings: s.headings, partial,
 });
 
 const listId = (l: { columns: string[] }, i: number) => (l.columns.length > 0 ? l.columns.join("|") : `#${i}`);
@@ -259,6 +260,16 @@ export const decode = (body: string): string => {
     return body;
   }
 };
+
+/** Las filas que aparecieron al escribir y muestran lo escrito, sin que cambie lo que ya estaba: sugerencias para elegir. */
+export function suggestions(r: StepResult): string[] {
+  if (r.step.do !== "fill" || r.status !== "done") return [];
+  const { value } = r.step;
+  const was = new Set(r.before.lists.map((l) => JSON.stringify(l.rows.map((x) => x.cells))));
+  const now = r.after.lists.map((l) => ({ key: JSON.stringify(l.rows.map((x) => x.cells)), rows: l.rows.map((x) => rowText(x.cells)) }));
+  if ([...was].some((k) => !now.some((l) => l.key === k))) return [];
+  return now.filter((l) => !was.has(l.key)).flatMap((l) => l.rows).filter((t) => shows(t, value));
+}
 
 /** Lo que Ghostly completó y la app aceptó, agrupado por envío. Un formulario con contraseña es un acceso, no un dato. */
 export function sentValues(results: StepResult[]): SentValue[] {
@@ -454,6 +465,22 @@ export function checkValues(sent: SentValue[], changes: Change[], after: View[],
     if (sent.some((o) => o.group > s.group)) return { ...s, result: "replaced", ...seen };
     if (home && at >= 0) return { ...s, result: "different", ...seen };
     return { ...s, result: "not-shown" };
+  });
+}
+
+/**
+ * Textos que se cambiaron y, recargada la misma pantalla, el título sigue igual que antes. Un historial que dice
+ * "cambió el nombre a X" muestra el valor nuevo aunque el registro haya quedado con el viejo.
+ */
+export function stillOld(sent: SentValue[], pairs: Array<{ from?: View | undefined; to?: View | undefined }>): Array<{ sent: SentValue; heading: string }> {
+  return sent.flatMap((s) => {
+    const replaced = s.delivered && !s.mark && s.by?.before && /\p{L}{3}/u.test(s.previous) && plain(s.previous) !== plain(s.value) && !sent.some((o) => o.group > s.group && o.field === s.field);
+    if (!replaced) return [];
+    const key = viewKey((s.by as StepResult).before.url);
+    const now = pairs.find((p) => p.to?.key === key);
+    const headings = now?.to?.headings ?? [];
+    const heading = headings.find((h) => shows(h, s.previous) && now?.from?.headings?.includes(h));
+    return heading && !headings.some((h) => shows(h, s.value)) ? [{ sent: s, heading }] : [];
   });
 }
 

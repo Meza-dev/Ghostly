@@ -337,6 +337,12 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const scrolled = (p && (y - at.y < p.top || y - at.y >= p.bottom)) || x - at.x < 0 || y - at.y < 0 || x - at.x >= view.innerWidth || y - at.y >= view.innerHeight;
       if (scrolled || x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || holds(backdrop, b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
       const top = topAt(x, y);
+      // Una barra pegada a un borde (la de "Guardar", el encabezado) tapa lo que pasa por debajo solo hasta desplazar la página.
+      const bar = top && up(top, (e) => {
+        const box = e.getBoundingClientRect();
+        return /fixed|sticky/.test(getComputedStyle(e).position) && box.height < vh / 4 && box.width > vw / 2 && (box.top <= 1 || box.bottom >= vh - 1);
+      });
+      if (bar && !holds(bar, b) && !backdrop && document.documentElement.scrollHeight > vh && !up(b, (e) => getComputedStyle(e).position === "fixed")) return true;
       return !top || b.contains(top) || top.contains(b) || el.contains(top) || labelsOf(el).some((l) => l.contains(top));
     });
   };

@@ -91,6 +91,8 @@ describe("Actor", () => {
     expect(saved).toMatchObject({ status: "rejected", sent: [] });
     expect(saved.detail).toContain('"Name"');
     expect(saved.detail).not.toContain('"Days"');
+    const quiet = await open(`<form novalidate onsubmit="return false"><label>Name <input required></label><button>Save</button></form>`);
+    expect(await quiet.perform(click("Save"))).toMatchObject({ status: "rejected" });
     expect(await a.perform(click("Help"))).toMatchObject({ status: "done", appeared: ["Tip"] });
   });
   it("escribe con teclado: ve las sugerencias que aparecen al soltar la tecla, y deja el valor completo en cualquier campo", async () => {

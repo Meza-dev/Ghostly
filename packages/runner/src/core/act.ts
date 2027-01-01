@@ -348,7 +348,7 @@ export class Actor {
       }
       ({ sent, changed } = effect());
     }
-    if (!failure && changed && sent.length === 0 && touched && control?.kind === "button" && sameControls(before, after)) {
+    if (!failure && sent.length === 0 && touched && control?.kind === "button" && sameControls(before, after)) {
       const missing = await unsentForm(touched.element);
       if (missing.length > 0) failure = { status: "rejected", detail: `El formulario no se envió. ${missing.join("; ")}` };
     }
