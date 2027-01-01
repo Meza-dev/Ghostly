@@ -140,6 +140,16 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
     const wrap = up(el, (e) => tag(e) === "label");
     return own.length > 0 || !wrap ? own : [wrap];
   };
+  /** El nombre del dibujo de un botón, como lo llama su biblioteca de íconos: "fa-solid fa-wrench" es "wrench". */
+  const iconOf = (el: Element): string => {
+    const use = el.querySelector("use");
+    const link = (use?.getAttribute("href") ?? use?.getAttribute("xlink:href") ?? "").split("#")[1];
+    const styles = /^(solid|regular|light|thin|brands|duotone|fw|lg|sm|xs|xl|spin|pulse|stack|inverse|border|\d.*)$/;
+    const classes = [el, ...Array.from(el.querySelectorAll("i, span, svg"))].flatMap((e) => (e.getAttribute("class") ?? "").split(/\s+/));
+    const found = classes.map((c) => /^(?:fa|bi|mdi|ti|ri|la|icon|glyphicon|lucide|octicon)-(.+)$/.exec(c)?.[1]).find((n) => n && !styles.test(n));
+    const name = clean((link || found || "").replace(/[-_]+/g, " "), 40);
+    return name && `icono ${name}`;
+  };
   const nameOf = (el: Element, kind: RawControl["kind"]): string => {
     const root = el.getRootNode() as Document | ShadowRoot;
     const by = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => clean(root.getElementById?.(id)?.textContent)).join(" ");
@@ -154,7 +164,8 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const alt = clean(picture?.getAttribute("alt") || picture?.getAttribute("aria-label") || picture?.textContent);
       if (alt) return alt;
     }
-    const hint = clean(el.getAttribute("title")) || clean(el.getAttribute("placeholder"));
+    const tip = ["title", "data-original-title", "data-bs-original-title", "data-tooltip", "data-tippy-content"].map((a) => clean(el.getAttribute(a))).find(Boolean);
+    const hint = tip || clean(el.getAttribute("placeholder"));
     if (hint) return hint;
     // Sin etiqueta: el texto que tiene justo antes, como lo leería una persona.
     for (let e: Element | null = el, i = 0; e && i < 3; e = parentOf(e), i += 1) {
@@ -162,7 +173,7 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const text = before && !holdsControl(before) && !isControl(before) ? ownText(before, isControl) : "";
       if (text) return clean(text, 80);
     }
-    return clean(el.getAttribute("name") || el.id || el.getAttribute("data-testid")).replace(/[-_]+/g, " ") || "(sin nombre)";
+    return clean(el.getAttribute("name") || el.id || el.getAttribute("data-testid")).replace(/[-_]+/g, " ") || (kind === "button" || kind === "link" ? iconOf(el) : "") || "(sin nombre)";
   };
 
   // --- Listas: tablas y grupos que se repiten --------------------------------
@@ -299,7 +310,9 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
   const modal = document.querySelector("dialog:modal");
   const backdrop = modal ?? (corner && up(corner, covers));
   const usable = (el: Element): boolean => {
-    const boxes = [el, ...labelsOf(el)].filter(visible);
+    // Una casilla escondida se marca con su etiqueta. Una lista o un campo escondidos no se pueden usar así.
+    const byLabel = ["check", "radio", "file"].includes(kinds.get(el) ?? "");
+    const boxes = [el, ...(byLabel ? labelsOf(el) : [])].filter(visible);
     if (boxes.length === 0) return false;
     if (modal && !holds(modal, el)) return false;
     return boxes.some((b) => {
@@ -308,7 +321,10 @@ export function scanPage(): { scan: RawScan; elements: Element[] } {
       const x = at.x + r.left + r.width / 2;
       const y = at.y + r.top + r.height / 2;
       const view = b.ownerDocument.defaultView ?? window;
-      const scrolled = x - at.x < 0 || y - at.y < 0 || x - at.x >= view.innerWidth || y - at.y >= view.innerHeight;
+      // También puede haber quedado fuera de la parte visible de un menú o un panel que se desplaza.
+      const panel = up(parentOf(b) ?? b, (e) => e.ownerDocument === b.ownerDocument && /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight);
+      const p = panel && panel !== b.ownerDocument.body ? panel.getBoundingClientRect() : undefined;
+      const scrolled = (p && (y - at.y < p.top || y - at.y >= p.bottom)) || x - at.x < 0 || y - at.y < 0 || x - at.x >= view.innerWidth || y - at.y >= view.innerHeight;
       if (scrolled || x < 0 || y < 0 || x >= vw || y >= vh) return !backdrop || holds(backdrop, b) || Boolean(up(b, (e) => getComputedStyle(e).position === "fixed"));
       const top = topAt(x, y);
       return !top || b.contains(top) || top.contains(b) || el.contains(top) || labelsOf(el).some((l) => l.contains(top));

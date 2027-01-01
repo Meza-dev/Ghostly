@@ -76,6 +76,20 @@ describe("readScreen", () => {
     await (await el("Save")).click({ timeout: 2000 });
     expect(await page.frames()[1]?.title()).toBe("PaintHome");
   });
+  it("ofrece lo que quedó más abajo en un menú con su propio desplazamiento", async () => {
+    const s = await show(`<div style="position:fixed;top:0;height:100px;width:200px;overflow-y:auto"><a href="/a">Top</a><div style="height:96px"></div><a href="/b">Bottom</a></div><div style="position:fixed;top:100px;height:60px;width:200px;background:#ccc">Footer</div>`);
+    expect(names(s)).toEqual(["link:Top", "link:Bottom"]);
+  });
+  it("no ofrece una lista escondida aunque su etiqueta se vea, pero sí una casilla que se marca por su etiqueta", async () => {
+    const s = await show(`<label for="p">Product</label><input aria-label="Product"><select id="p" style="display:none"><option>Milk</option></select><label>Paid <input type="checkbox" style="display:none"></label>`);
+    expect(names(s)).toEqual(["field:Product", "check:Paid"]);
+  });
+  it("nombra un botón que es solo un dibujo por su ayuda o por su ícono", async () => {
+    const s = await show(`<button title="" data-original-title="Clear filter"><i class="fa-solid fa-xmark"></i></button><a href="#"><i class="fa-solid fa-fw fa-wrench">.</i></a><button><svg width="9" height="9"><use href="/all.svg#trash-can"></use></svg></button><button><img width="9" height="9"></button>`.replace(">.<", "><"));
+    await page.addStyleTag({ content: "i { display: inline-block; width: 9px; height: 9px }" });
+    expect(names((await readScreen(page)).screen)).toEqual(["button:Clear filter", "link:icono wrench", "button:icono trash can", "button:(sin nombre)"]);
+    expect(s.covered).toBe(false);
+  });
   it("con un diálogo abierto solo ofrece lo que se puede usar, aunque el diálogo no esté marcado como tal", async () => {
     const s = await show(`<button>Eliminar</button><div style="height:3000px"></div><button>Abajo</button>
       <div style="position:fixed;inset:0;background:#0008"><div style="background:#fff"><p>¿Eliminar a Ana?</p><button>Cancelar</button><button data-testid="confirm-ok">Confirmar</button></div></div>`);
