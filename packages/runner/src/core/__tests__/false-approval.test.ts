@@ -204,6 +204,27 @@ it("buscar una fila no aprieta un Siguiente que guarda", { timeout: 60_000 }, as
   expect(sent).toEqual([]);
 });
 
+it("relee en la pestaña principal una app que cambia de pantalla solo con el #", { timeout: 60_000 }, async () => {
+  const rows = ["Ana"];
+  const url = await serve((req, b, res) => {
+    if (req.method === "POST") return rows.push(b.get("v") ?? ""), send(res, "ok");
+    if (req.url === "/rows") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(rows));
+    send(res, `<div id="x"></div><script>
+      const save=()=>fetch('/',{method:'POST',body:new URLSearchParams({v:v.value})}).then(()=>location.hash='#/done');
+      const draw=async()=>{
+        if(!sessionStorage.s&&location.hash!=='#/login') return location.replace('#/login');
+        if(!sessionStorage.s) return x.innerHTML='<h1>Welcome</h1><button id="in" onclick="sessionStorage.s=1;location.hash=&quot;#/list&quot;">Enter</button>';
+        if(location.hash==='#/done') return x.innerHTML='<h1>Done</h1>';
+        const list=await (await fetch('/rows')).json();
+        x.innerHTML='<h1>People</h1><table><tr><th>Name</th></tr>'+list.map((r)=>'<tr><td>'+r+'</td></tr>').join('')+'</table><label>Name <input id="v"></label><button id="add" onclick="save()">Add</button>';
+      };
+      addEventListener('hashchange',draw);draw()</script>`);
+  });
+  const [go, ...rest] = steps("Zoe");
+  expect((await run(url, "add Zoe", { steps: [go, { action: "click", selector: "#in" }, ...rest] })).ok).toBe(true);
+  expect(rows).toEqual(["Ana", "Zoe"]);
+});
+
 it("un plan nuevo corrige lo esperado sobre lo mismo, pero no lo quita", () => {
   const added = { kind: "added", values: ["Zoe", "Lima"] } as const;
   expect(mergeExpect([{ ...added, values: [...added.values] }], [{ kind: "modified", values: ["Zoe"] }])).toEqual([{ kind: "modified", values: ["Zoe"] }]);

@@ -1,6 +1,6 @@
 import type { BrowserContext, Page, Request } from "playwright";
 
-export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean; /** Salió y se cortó sin respuesta. */ failed?: true; /** Lo cortó la propia página al irse a otra. */ cut?: true };
+export type Exchange = { method: string; url: string; status?: number; body?: string; document: boolean; /** Dirección de la pantalla que lo hizo; una navegación no lleva. */ from?: string; /** Salió y se cortó sin respuesta. */ failed?: true; /** Lo cortó la propia página al irse a otra. */ cut?: true };
 
 const SHARED = /^(?:(?:a\.run|lovable|ondigitalocean)\.app|supabase\.co|azurestaticapps\.net|s3(?:[.-][\w-]+)?\.amazonaws\.com|(?:[\w-]+\.)?elb\.amazonaws\.com|(?:com?|org|net|gov?|gob|edu|ac|mil|ltd|plc|ne|or|nom|ind)\.[a-z]{2}|(?:vercel|netlify|web|firebaseapp|herokuapp|onrender|fly|pages|workers|surge|glitch|github|gitlab|azurewebsites|cloudfront|ngrok|ngrok-free|railway|deno|streamlit|repl|replit|render|trycloudflare|loca|amplifyapp|appspot)\.(?:app|dev|io|com|net|sh|me|co|lt))$/;
 
@@ -14,12 +14,21 @@ export function sameSite(url: string, baseUrl: string): boolean {
     const root = b.split(".").slice(b.startsWith("www.") ? 1 : 0).join(".");
     const parent = root.split(".").length > 2 ? root.split(".").slice(1).join(".") : root;
     // "co.uk" o "vercel.app" no son de nadie: sus subdominios son sitios de personas distintas.
-    if (SHARED.test(parent)) return a.endsWith(`.${root}`);
+    if (SHARED.test(parent)) return a === root || a.endsWith(`.${root}`);
     return a === parent || a.endsWith(`.${parent}`);
   } catch {
     return false;
   }
 }
+
+/** Un worker no tiene pantalla, y Playwright lo avisa con un error. */
+const screenOf = (req: Request): string | undefined => {
+  try {
+    return req.frame().page().url();
+  } catch {
+    return undefined;
+  }
+};
 
 const CHANGES_DATA = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** Una consulta colgada (long polling) no puede frenar la corrida para siempre. */
@@ -57,6 +66,8 @@ export class NetworkWatch {
       this.pending.set(req, Date.now());
       this.starts.set(req.url(), [...(this.starts.get(req.url()) ?? []).slice(-9), Date.now()]);
       const item: Exchange = { method: req.method(), url: req.url(), document: req.resourceType() === "document" };
+      const from = item.document ? undefined : screenOf(req);
+      if (from) item.from = from;
       known.set(req, item);
       if (CHANGES_DATA.has(item.method)) {
         const body = req.postData();

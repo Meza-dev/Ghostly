@@ -592,7 +592,9 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
       for (const p of pairs) {
         if (p.to || !p.from) continue;
         // La sesión puede vivir solo en la pestaña principal: se recarga ahí.
-        const response = await actor.page.goto(p.from.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+        const opened = await actor.page.goto(p.from.url, { waitUntil: "domcontentloaded" }).catch(() => undefined);
+        // Cambiar solo el "#" no vuelve a pedir la página: se abre bien y no hay respuesta. Recargar sí la pide.
+        const response = opened === null ? await actor.page.reload({ waitUntil: "domcontentloaded" }).catch(() => undefined) : opened;
         const seen = await actor.look();
         // Que una ficha ya no exista es un dato (se la borró); un error o una pantalla que no abre, no.
         if (!response || (response.status() >= 400 && ![404, 410].includes(response.status()))) {

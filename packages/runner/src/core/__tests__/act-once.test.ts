@@ -107,6 +107,23 @@ describe("solo usa lo que se nombró", { timeout: 30_000 }, () => {
     expect(posts).toEqual(["/rows", "/rows", "/del"]);
   });
 
+  it.each([
+    ["un enlace del menú", `<a href="#" onclick="load(1);return false">List</a>`],
+    ["un ingreso que lleva a otra pantalla", `<button onclick="fetch('/login',{method:'POST'}).then(()=>{history.pushState({},'','/list');setTimeout(()=>load(1),50)})">List</button>`],
+  ])("pasa de página en una lista que se abrió con %s", async (_name, way) => {
+    const actor = await open(`${way}<table><tbody id="b"></tbody></table><button onclick="load(2)">Next</button><script>const load=(n)=>fetch('/rows',{method:'POST'}).then(()=>b.innerHTML='<tr><td>'+(n===1?'Ana':'Luis')+'</td><td><button onclick="fetch(\\'/del\\',{method:\\'POST\\'})">Delete</button></td></tr>')</script>`);
+    await actor.perform(click("List"));
+    expect((await actor.perform(click("Delete", { row: "Luis" }))).status).toBe("done");
+    expect(posts.filter((p) => p !== "/login")).toEqual(["/rows", "/rows", "/del"]);
+  });
+
+  it("no repite al pasar de página un envío que se hizo antes con un botón", async () => {
+    const actor = await open(`<table><tr><td>Ana</td></tr></table><button onclick="fetch('/order',{method:'POST'})">Save</button><button onclick="fetch('/order',{method:'POST'})">Next</button>`);
+    await actor.perform(click("Save"));
+    await actor.perform(click("Delete", { row: "Zed" }));
+    expect(posts).toEqual(["/order"]);
+  });
+
   it("dice a qué se parece", async () => {
     const { result } = await perform(`<button>Delete account</button>`, click("Delete"));
     expect(result.detail).toContain('"Delete account"');
@@ -148,6 +165,7 @@ it("los hermanos de un dominio compartido son sitios de otra gente", () => {
   expect(sameSite("https://evil.co.uk/x", "https://shop.co.uk")).toBe(false);
   expect(sameSite("https://other.vercel.app", "https://mine.vercel.app")).toBe(false);
   for (const host of ["supabase.co", "a.run.app", "azurestaticapps.net", "ondigitalocean.app", "s3.amazonaws.com", "lovable.app"]) expect([host, sameSite(`https://other.${host}`, `https://mine.${host}`)]).toEqual([host, false]);
+  for (const host of ["shop.co.uk", "tienda.com.ar", "shop.com"]) expect([host, sameSite(`https://${host}/x`, `https://www.${host}`)]).toEqual([host, true]);
   expect(sameSite("https://api.shop.co.uk", "https://app.shop.co.uk")).toBe(true);
   expect(sameSite("https://api.x.com", "https://app.x.com")).toBe(true);
 });

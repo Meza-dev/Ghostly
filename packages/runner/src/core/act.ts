@@ -448,6 +448,8 @@ export class Actor {
     else if (this.refusedPrompt && !failure) failure = { status: "no-effect", detail: `La app pidió un texto en una ventana del navegador: "${this.dialogs.join(" ")}"` };
 
     if (step.do === "open") remember(sent);
+    // Lo que pide la pantalla nueva, o lo que abre un enlace, es su carga. Lo que envía un botón antes de irse, no.
+    else remember(sent.filter((s) => !s.document && (control?.kind === "link" || (s.from !== undefined && s.from !== before.url))));
     const old = new Set(linesOf(before));
     return {
       step: told,
