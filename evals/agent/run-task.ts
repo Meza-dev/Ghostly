@@ -60,7 +60,8 @@ if (planMode) try {
   const parsed = safeParseRunInput({ baseUrl: app.base, steps: written, headless: true, captureScreenshotAfterEachStep: false });
   if (!parsed.success) throw new Error(`Invalid plan: ${parsed.error.message}`);
   if (planMode === "core" || planMode === "core-code") {
-    run = await runCoreFlow({ ...parsed.data, assist: { v2: true, goal, isFullPlan: true, victory: { textIncludes: [task.successText] }, maxLoopMs: v2.maxLoopMs } } as never, {
+    const core = process.env.EVAL_RUNNER ? (await import(process.env.EVAL_RUNNER)).runCoreFlow : runCoreFlow;
+    run = await core({ ...parsed.data, assist: { v2: true, goal, isFullPlan: true, victory: { textIncludes: [task.successText] }, maxLoopMs: v2.maxLoopMs } } as never, {
       ...(planMode === "core" ? { ask: createAsk(options) } : {}),
       log: (type: string, details?: unknown) => { events.push({ at: Date.now() - start, type, details }); },
     });
