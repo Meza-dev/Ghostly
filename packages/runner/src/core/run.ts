@@ -104,8 +104,8 @@ export async function runCoreFlow(input: AssistedRunInput, deps: CoreDeps, opts:
   /** Claves que se escribieron: una comprobación puede nombrarlas aunque el paso las haya ocultado. */
   const hidden = new Set<string>();
   const scrub = <T>(value: T): T => {
-    // Un valor muy corto está en cualquier lado: solo se tapa donde se lo cita.
-    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => (h.length < 4 ? text.replaceAll(`"${h}"`, '"[oculto]"') : text.replaceAll(h, "[oculto]")), value) as T;
+    // Un valor corto puede ser parte de otro texto: se tapa como palabra suelta, y uno de una o dos letras solo donde se lo cita.
+    if (typeof value === "string") return [...hidden].reduce<string>((text, h) => (h.length < 3 ? text.replaceAll(`"${h}"`, '"[oculto]"') : h.length < 4 ? text.replace(new RegExp(`(?<![\\p{L}\\d])${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\d])`, "gu"), "[oculto]") : text.replaceAll(h, "[oculto]")), value) as T;
     if (Array.isArray(value)) return value.map(scrub) as T;
     return value !== null && typeof value === "object" ? (Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === "selector" && typeof v === "string" && [...hidden].every((h) => /^\p{L}*$/u.test(h) || !v.includes(h)) ? v : scrub(v)])) as T) : value;
   };

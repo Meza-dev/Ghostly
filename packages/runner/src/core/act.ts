@@ -276,7 +276,7 @@ export class Actor {
       await page.unroute("**/*", reads).catch(() => undefined);
     }
   }
-  /** Pedidos POST que la página hace sola al cargar: son su forma de leer, y pasar de página los repite. */
+  /** Pedidos POST que la página hace sola al cargar: son su forma de leer, y pasar de página los repite. Uno que se frenó no cuenta. */
   private readonly loading = new Set<string>();
   private isReading(req: Request): boolean {
     const body = req.postData() ?? "";
@@ -302,7 +302,7 @@ export class Actor {
 
   async perform(step: CoreStep): Promise<StepResult> {
     const sentBefore = this.watch.sent.length;
-    const remember = (list: Exchange[]) => list.forEach((s) => this.loading.add(`${s.method} ${new URL(s.url).pathname}`));
+    const remember = (list: Exchange[]) => list.filter((s) => !s.failed).forEach((s) => this.loading.add(`${s.method} ${new URL(s.url).pathname}`));
     if (!this.acted) remember(this.watch.sent);
     this.acted = true;
     const crashesBefore = this.watch.crashes.length;

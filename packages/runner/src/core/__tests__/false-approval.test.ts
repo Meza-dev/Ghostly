@@ -189,6 +189,21 @@ it("tapa una clave corta sin romper los selectores", { timeout: 30_000 }, async 
   expect(JSON.stringify(result.finalPlan)).not.toContain('"value":"password"');
 });
 
+it("tapa una clave corta también en lo que la app muestra", { timeout: 60_000 }, async () => {
+  const rows: string[] = [];
+  const pin = await serve((req, b, res) => (req.method === "POST" ? (rows.push(b.get("v") ?? ""), back(res)) : send(res, table(rows) + form("PIN"))));
+  const result = await run(pin, "save the code", { steps: steps("731") });
+  expect(rows).toEqual(["731"]);
+  expect(JSON.stringify(result.events.map((e) => e.payload))).not.toMatch(/(?<![\w])731(?![\w])/);
+});
+
+it("buscar una fila no aprieta un Siguiente que guarda", { timeout: 60_000 }, async () => {
+  const sent: string[] = [];
+  const url = await serve((req, _b, res) => (req.method === "POST" ? (sent.push(req.url ?? ""), send(res, "ok")) : send(res, `<table><tr><th>Name</th><th></th></tr><tr><td>Ana</td><td><a href="/x">Open</a></td></tr></table><button onclick="fetch('/order',{method:'POST',body:'confirm=1'})">Next</button>`)));
+  await run(url, "open Zed", { plans: [{ steps: [{ do: "click", on: { name: "Open", row: "Zed" } }], more: false, expect: [{ kind: "present", values: ["Picked"] }] }, { steps: [], more: false }] });
+  expect(sent).toEqual([]);
+});
+
 it("un plan nuevo corrige lo esperado sobre lo mismo, pero no lo quita", () => {
   const added = { kind: "added", values: ["Zoe", "Lima"] } as const;
   expect(mergeExpect([{ ...added, values: [...added.values] }], [{ kind: "modified", values: ["Zoe"] }])).toEqual([{ kind: "modified", values: ["Zoe"] }]);
